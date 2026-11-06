@@ -1,0 +1,6 @@
+{
+  "name": "SentinelLM",
+  "description": "A Multi-Provider LLM Security Gateway with Automated Prompt Injection Detection and RAG-Based Threat Intelligence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
