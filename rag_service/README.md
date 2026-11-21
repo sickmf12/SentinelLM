@@ -1,6 +1,6 @@
 # SentinelLM External RAG Threat Intelligence Service
 
-This directory contains the production-grade external vector intelligence microservice for SentinelLM 2.0.
+This directory contains the external vector intelligence microservice for SentinelLM 2.0.
 
 ## Overview
 - **Framework**: FastAPI (Asynchronous Python ASGI server)

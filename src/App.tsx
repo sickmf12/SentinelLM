@@ -64,6 +64,9 @@ export default function App() {
               stats={stats}
               events={events}
               providers={health?.providers}
+              dbStatus={health?.database}
+              ragHealth={health?.ragService}
+              chromaDb={health?.chromaDb}
               onNavigate={setCurrentTab}
             />
           )}

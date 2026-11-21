@@ -1,3 +1,4 @@
+import { credentialsStore } from '../storage/credentialsStore.ts';
 import { LLMCompletionResponse, NormalizedLLMRequest, ProviderAdapter } from './types.ts';
 
 const DEFAULT_NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
@@ -9,7 +10,7 @@ export class NvidiaLightningAdapter implements ProviderAdapter {
   private defaultModel = DEFAULT_LIGHTNING_MODEL;
 
   private getApiKey(): string | undefined {
-    return process.env.NVIDIA_API_KEY;
+    return credentialsStore.getNvidiaLightningKey();
   }
 
   private getBaseUrl(): string {
@@ -30,12 +31,14 @@ export class NvidiaLightningAdapter implements ProviderAdapter {
   }
 
   /**
-   * Real connection and inference test against NVIDIA Nemotron 3.5 Lightning.
+   * Real connection and inference test against NVIDIA Nemotron models.
    * Does NOT report Online unless real successful HTTP 200 inference completes.
    */
-  public async testConnection(): Promise<{ ok: boolean; latencyMs: number; message: string }> {
-    if (!this.isConfigured()) {
-      return { ok: false, latencyMs: 0, message: 'Not Configured: NVIDIA_API_KEY is missing from environment.' };
+  public async testConnection(model?: string): Promise<{ ok: boolean; latencyMs: number; message: string; model?: string; httpStatus?: number; status?: 'online' | 'offline' | 'unconfigured' }> {
+    const testModel = model || this.defaultModel;
+    const apiKey = this.getApiKey();
+    if (!apiKey || !apiKey.trim()) {
+      return { ok: false, latencyMs: 0, httpStatus: 401, status: 'unconfigured', message: 'Not Configured: NVIDIA Lightning API key is missing.', model: testModel };
     }
 
     const start = Date.now();
@@ -47,11 +50,11 @@ export class NvidiaLightningAdapter implements ProviderAdapter {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.getApiKey()}`,
+          Authorization: `Bearer ${apiKey}`,
           Accept: 'application/json',
         },
         body: JSON.stringify({
-          model: this.defaultModel,
+          model: testModel,
           messages: [
             {
               role: 'user',
@@ -66,20 +69,37 @@ export class NvidiaLightningAdapter implements ProviderAdapter {
 
       clearTimeout(timer);
       const latencyMs = Date.now() - start;
+      const status = res.status;
 
       if (res.ok) {
         return {
           ok: true,
           latencyMs,
-          message: `NVIDIA NIM Lightning online (${this.defaultModel}, ${latencyMs}ms).`,
+          httpStatus: 200,
+          status: 'online',
+          message: `NVIDIA NIM online (${testModel}, ${latencyMs}ms).`,
+          model: testModel,
         };
       }
 
-      const status = res.status;
+      let errorMsg = `NVIDIA NIM returned HTTP ${status} for ${testModel}.`;
+      if (status === 401) {
+        errorMsg = `Authentication Failed (HTTP 401): Invalid or placeholder NVIDIA API Key.`;
+      } else if (status === 403) {
+        errorMsg = `Forbidden (HTTP 403): Account lacks permission for ${testModel}.`;
+      } else if (status === 404) {
+        errorMsg = `Model Not Found (HTTP 404): ${testModel} not found on NIM endpoint.`;
+      } else if (status === 429) {
+        errorMsg = `Rate Limited (HTTP 429): NVIDIA NIM quota exceeded.`;
+      }
+
       return {
         ok: false,
         latencyMs,
-        message: `NVIDIA NIM returned HTTP ${status}.`,
+        httpStatus: status,
+        status: 'offline',
+        message: errorMsg,
+        model: testModel,
       };
     } catch (err: unknown) {
       const latencyMs = Date.now() - start;
@@ -87,7 +107,9 @@ export class NvidiaLightningAdapter implements ProviderAdapter {
       return {
         ok: false,
         latencyMs,
-        message: `NVIDIA NIM connection failed: ${msg}`,
+        status: 'offline',
+        message: `NVIDIA NIM connection failed (${testModel}): ${msg}`,
+        model: testModel,
       };
     }
   }

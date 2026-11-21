@@ -1,68 +1,57 @@
 import { ModelAliasConfig, ProviderHealth } from '../core/types.ts';
-import { ClaudeAdapter } from './claudeAdapter.ts';
 import { OpenAICompatibleAdapter } from './compatibleAdapter.ts';
 import { GeminiAdapter } from './geminiAdapter.ts';
 import { NvidiaLightningAdapter } from './nvidiaLightningAdapter.ts';
-import { OpenAIAdapter } from './openaiAdapter.ts';
 import { ProviderAdapter } from './types.ts';
 
 export class ProviderRegistry {
   private adapters: Map<string, ProviderAdapter> = new Map();
   private aliases: Map<string, ModelAliasConfig> = new Map();
+  private lastHealthCache: Map<string, ProviderHealth> = new Map();
 
   constructor() {
-    // Register upstream adapters
-    const gemini = new GeminiAdapter();
-    const openai = new OpenAIAdapter();
-    const claude = new ClaudeAdapter();
-    const compatible = new OpenAICompatibleAdapter();
+    // Register primary NVIDIA upstream adapter and optional development adapters
     const nvidia = new NvidiaLightningAdapter();
+    const gemini = new GeminiAdapter(); // Google AI Studio (development environment)
+    const compatible = new OpenAICompatibleAdapter();
 
-    this.adapters.set(gemini.id, gemini);
-    this.adapters.set(openai.id, openai);
-    this.adapters.set(claude.id, claude);
-    this.adapters.set(compatible.id, compatible);
     this.adapters.set(nvidia.id, nvidia);
+    this.adapters.set(gemini.id, gemini);
+    this.adapters.set(compatible.id, compatible);
 
-    // Initial default Model Aliases
+    // Primary Generation Model: NVIDIA Nemotron 3.5 Lightning
     this.setAlias({
       alias: 'nvidia-chat',
       provider: 'nvidia',
       targetModel: 'nvidia/nemotron-3.5-lightning-30b-a3b',
-      description: 'NVIDIA NIM High-Performance LLM (nvidia/nemotron-3.5-lightning-30b-a3b)',
+      description: 'Primary generation model: NVIDIA Nemotron 3.5 Lightning (nvidia/nemotron-3.5-lightning-30b-a3b)',
       isActive: true,
     });
 
-    // Initial default Model Aliases
+    // Reasoning Model: NVIDIA Llama 3.1 Nemotron 70B
+    this.setAlias({
+      alias: 'nvidia-nemotron-70b',
+      provider: 'nvidia',
+      targetModel: 'nvidia/llama-3.1-nemotron-70b-instruct',
+      description: 'Reasoning model: NVIDIA Nemotron 70B Instruct (nvidia/llama-3.1-nemotron-70b-instruct)',
+      isActive: true,
+    });
+
+    // Default application chat routes to primary NVIDIA generation model
     this.setAlias({
       alias: 'company-chat',
+      provider: 'nvidia',
+      targetModel: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+      description: 'Primary generation model: NVIDIA Nemotron 3.5 Lightning',
+      isActive: true,
+    });
+
+    // Google AI Studio development environment alias (optional)
+    this.setAlias({
+      alias: 'dev-gemini',
       provider: 'gemini',
-      targetModel: 'gemini-3.8-flash',
-      description: 'Default enterprise high-speed assistant (routed to Google Gemini 3.8 Flash)',
-      isActive: true,
-    });
-
-    this.setAlias({
-      alias: 'company-gemini',
-      provider: 'gemini',
-      targetModel: 'gemini-3.8-flash',
-      description: 'Advanced reasoning engine (Google Gemini 3.8 Flash)',
-      isActive: true,
-    });
-
-    this.setAlias({
-      alias: 'company-gpt',
-      provider: 'openai',
-      targetModel: 'gpt-4o-mini',
-      description: 'OpenAI GPT-4o Mini backend',
-      isActive: true,
-    });
-
-    this.setAlias({
-      alias: 'company-claude',
-      provider: 'claude',
-      targetModel: 'claude-3-5-sonnet-20241022',
-      description: 'Anthropic Claude 3.5 Sonnet router',
+      targetModel: 'gemini-2.5-flash',
+      description: 'Google AI Studio development environment adapter (optional dev tool)',
       isActive: true,
     });
 
@@ -101,22 +90,7 @@ export class ProviderRegistry {
       return { adapter, targetModel: aliasConfig.targetModel };
     }
 
-    // Direct model matching heuristic
-    if (aliasOrModel.startsWith('gemini')) {
-      const adapter = this.adapters.get('gemini')!;
-      return { adapter, targetModel: aliasOrModel };
-    }
-
-    if (aliasOrModel.startsWith('gpt') || aliasOrModel.startsWith('o1') || aliasOrModel.startsWith('text-')) {
-      const adapter = this.adapters.get('openai')!;
-      return { adapter, targetModel: aliasOrModel };
-    }
-
-    if (aliasOrModel.startsWith('claude')) {
-      const adapter = this.adapters.get('claude')!;
-      return { adapter, targetModel: aliasOrModel };
-    }
-
+    // Direct model matching heuristic - default to primary NVIDIA provider
     if (aliasOrModel.startsWith('nvidia') || aliasOrModel.includes('nemotron')) {
       const adapter = this.adapters.get('nvidia')!;
       return {
@@ -127,18 +101,25 @@ export class ProviderRegistry {
       };
     }
 
-    // Default fallback to configured Gemini adapter or first active alias
-    const defaultGemini = this.adapters.get('gemini')!;
-    return { adapter: defaultGemini, targetModel: 'gemini-2.5-flash' };
+    if (aliasOrModel.startsWith('gemini')) {
+      const adapter = this.adapters.get('gemini')!;
+      return { adapter, targetModel: aliasOrModel };
+    }
+
+    // Default fallback to primary NVIDIA Nemotron 3.5 Lightning
+    const defaultNvidia = this.adapters.get('nvidia')!;
+    return { adapter: defaultNvidia, targetModel: 'nvidia/nemotron-3.5-lightning-30b-a3b' };
   }
 
   /**
-   * Tests health of all registered upstream providers.
+   * Returns lightweight status of all registered upstream providers without invoking paid models.
+   * Health polling relies on this to avoid token generation expenses.
    */
-  public async getHealth(): Promise<ProviderHealth[]> {
+  public getLightweightHealth(): ProviderHealth[] {
     const results: ProviderHealth[] = [];
 
     for (const [id, adapter] of this.adapters) {
+      const cached = this.lastHealthCache.get(id);
       const isConfig = adapter.isConfigured();
       if (!isConfig) {
         results.push({
@@ -148,26 +129,65 @@ export class ProviderRegistry {
           lastChecked: new Date().toISOString(),
           message: 'API Key or Endpoint not configured.',
         });
+      } else if (cached) {
+        results.push(cached);
+      } else {
+        results.push({
+          provider: adapter.name,
+          status: 'online',
+          latencyMs: 0,
+          lastChecked: new Date().toISOString(),
+          message: 'Provider is configured. Probe via Dashboard to test live inference.',
+        });
+      }
+    }
+
+    return results;
+  }
+
+  /**
+   * Tests health of all registered upstream providers using explicit active probes.
+   * Only called on manual test triggers, never on routine polling.
+   */
+  public async getHealth(): Promise<ProviderHealth[]> {
+    const results: ProviderHealth[] = [];
+
+    for (const [id, adapter] of this.adapters) {
+      const isConfig = adapter.isConfigured();
+      if (!isConfig) {
+        const item: ProviderHealth = {
+          provider: adapter.name,
+          status: 'unconfigured',
+          latencyMs: 0,
+          lastChecked: new Date().toISOString(),
+          message: 'API Key or Endpoint not configured.',
+        };
+        results.push(item);
+        this.lastHealthCache.set(id, item);
         continue;
       }
 
       try {
         const test = await adapter.testConnection();
-        results.push({
+        const item: ProviderHealth = {
           provider: adapter.name,
           status: test.ok ? 'online' : 'offline',
           latencyMs: test.latencyMs,
           lastChecked: new Date().toISOString(),
           message: test.message,
-        });
+        };
+        results.push(item);
+        this.lastHealthCache.set(id, item);
       } catch (err: unknown) {
-        results.push({
+        const item: ProviderHealth = {
           provider: adapter.name,
           status: 'offline',
           latencyMs: 0,
           lastChecked: new Date().toISOString(),
           message: err instanceof Error ? err.message : String(err),
-        });
+        };
+        results.push(item);
+        this.lastHealthCache.set(id, item);
       }
     }
 

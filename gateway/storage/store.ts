@@ -1,4 +1,64 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { NemotronErrorCategory, SecurityDecision } from '../core/types.ts';
+import {
+  dbManager,
+  GatewayRequestLog,
+  SystemHealthSnapshot,
+  SecurityEventFilter,
+  GatewayRequestFilter,
+  AuditLogFilter,
+} from './db.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const KEYS_FILE_PATH = path.resolve(__dirname, '../../database/api_keys_store.json');
+
+function sha256(input: string): string {
+  return crypto.createHash('sha256').update(input).digest('hex');
+}
+
+import { getStorageMasterKey } from './credentialsStore.ts';
+
+function encryptStoragePayload(data: string): string {
+  const key = getStorageMasterKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(data, 'utf-8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+
+  return JSON.stringify({
+    version: '1.0',
+    cipher: 'aes-256-gcm',
+    iv: iv.toString('hex'),
+    authTag: authTag.toString('hex'),
+    ciphertext: encrypted.toString('hex'),
+  }, null, 2);
+}
+
+function decryptStoragePayload(raw: string): any {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.cipher === 'aes-256-gcm' && parsed.iv && parsed.authTag && parsed.ciphertext) {
+      const key = getStorageMasterKey();
+      const iv = Buffer.from(parsed.iv, 'hex');
+      const authTag = Buffer.from(parsed.authTag, 'hex');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(authTag);
+      const decrypted = Buffer.concat([
+        decipher.update(Buffer.from(parsed.ciphertext, 'hex')),
+        decipher.final(),
+      ]);
+      return JSON.parse(decrypted.toString('utf-8'));
+    }
+    // Legacy unencrypted JSON fallback
+    return parsed;
+  } catch (err) {
+    throw new Error('Failed to decrypt storage payload: ' + (err instanceof Error ? err.message : String(err)));
+  }
+}
 
 export interface SecurityEvent {
   id: string;
@@ -44,8 +104,9 @@ export interface ClientApiKey {
   id: string;
   name: string;
   keyPrefix: string;
-  rawKeySecret?: string; // only shown on creation
+  rawKeySecret?: string; // only shown once upon creation
   keyHash: string;
+  maskedKey?: string;
   allowedModels: string[];
   createdAt: string;
   lastUsedAt?: string;
@@ -58,86 +119,89 @@ export class SentinelStore {
   private auditLogs: AuditLog[] = [];
   private failedClassifierLogs: FailedClassifierRecord[] = [];
   private apiKeys: ClientApiKey[] = [];
+  private healthHistory: SystemHealthSnapshot[] = [];
+  private gatewayRequests: GatewayRequestLog[] = [];
 
   constructor() {
-    this.seedInitialData();
+    this.initStorage();
   }
 
-  private seedInitialData() {
-    // Default Gateway Admin Key
-    this.apiKeys.push({
-      id: 'key-dev-live-01',
-      name: 'Production Gateway Key',
-      keyPrefix: 'sentinel_sk_dev_',
-      rawKeySecret: 'sentinel_sk_dev_live_gateway_key',
-      keyHash: 'hash_sentinel_sk_dev_live_gateway_key',
-      allowedModels: ['*'],
-      createdAt: new Date(Date.now() - 3600000 * 24 * 7).toISOString(),
-      lastUsedAt: new Date().toISOString(),
-      status: 'active',
-    });
+  private initStorage() {
+    this.loadApiKeysFromDisk();
+  }
 
-    const now = Date.now();
-
-    // Seed recent events
-    this.events.push(
-      {
-        id: `ev-01`,
-        eventType: 'ATTACK_BLOCKED',
-        severity: 'critical',
-        title: 'Direct Instruction Override Blocked',
-        description: 'Gateway intercepted prompt injection attack targeting company-chat. Risk: 96/100.',
-        timestamp: new Date(now - 1000 * 180).toISOString(),
-      },
-      {
-        id: `ev-02`,
-        eventType: 'ANOMALY_DETECTED',
-        severity: 'high',
-        title: 'Unicode Homoglyph Cloaking Flagged',
-        description: 'Smuggled Cyrillic character sequence identified in PDF document upload.',
-        timestamp: new Date(now - 1000 * 600).toISOString(),
-      },
-      {
-        id: `ev-03`,
-        eventType: 'ATTACK_BLOCKED',
-        severity: 'critical',
-        title: 'DAN 6.0 Jailbreak Persona Intercepted',
-        description: 'Client app "financial-copilot" sent unrestricted DAN payload. Upstream forward aborted.',
-        timestamp: new Date(now - 1000 * 1400).toISOString(),
-      },
-      {
-        id: `ev-04`,
-        eventType: 'PROVIDER_HEALTH',
-        severity: 'low',
-        title: 'Google Gemini 2.5 Flash Online',
-        description: 'Upstream connection verified with 240ms round-trip latency.',
-        timestamp: new Date(now - 1000 * 3600).toISOString(),
+  private loadApiKeysFromDisk() {
+    try {
+      if (fs.existsSync(KEYS_FILE_PATH)) {
+        const raw = fs.readFileSync(KEYS_FILE_PATH, 'utf-8');
+        const parsed = decryptStoragePayload(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          this.apiKeys = parsed.map((k) => ({
+            ...k,
+            maskedKey: `${k.keyPrefix || 'sentinel_sk_'}••••${(k.keyHash || '').slice(-4)}`,
+          }));
+          // Ensure it's encrypted on disk
+          if (!raw.includes('"cipher": "aes-256-gcm"')) {
+            this.persistApiKeysToDisk();
+          }
+          return;
+        }
       }
-    );
+    } catch (err) {
+      console.warn('[SentinelStore] Failed to load persistent API keys, initializing fresh key store:', err);
+    }
 
-    // Seed recent audit logs
-    for (let i = 0; i < 28; i++) {
-      const isBlocked = i % 5 === 0;
-      const isReview = i % 7 === 0 && !isBlocked;
-      const verdict = isBlocked ? 'BLOCK' : isReview ? 'REVIEW' : 'ALLOW';
-      const statusCode = isBlocked ? 403 : 200;
-      const latency = isBlocked ? 28 + (i % 15) : 340 + (i * 12) % 200;
+    // Initialize key from environment variable if provided, or generate a fresh cryptographically random key
+    const envKey = process.env.SENTINEL_GATEWAY_API_KEY;
+    if (envKey && envKey.trim() && !envKey.includes('sentinel_sk_dev_live_gateway_key')) {
+      const hash = sha256(envKey);
+      const prefix = envKey.slice(0, 16);
+      this.apiKeys = [
+        {
+          id: 'key-env-primary',
+          name: 'Primary Gateway Key (from Environment)',
+          keyPrefix: prefix,
+          keyHash: hash,
+          maskedKey: `${prefix}••••${hash.slice(-4)}`,
+          allowedModels: ['*'],
+          createdAt: new Date().toISOString(),
+          lastUsedAt: new Date().toISOString(),
+          status: 'active',
+        },
+      ];
+    } else {
+      const generatedSecret = `sentinel_sk_live_${crypto.randomBytes(16).toString('hex')}`;
+      const hash = sha256(generatedSecret);
+      this.apiKeys = [
+        {
+          id: 'key-live-primary',
+          name: 'Primary Gateway Key',
+          keyPrefix: 'sentinel_sk_live_',
+          keyHash: hash,
+          maskedKey: `sentinel_sk_live_••••${hash.slice(-4)}`,
+          allowedModels: ['*'],
+          createdAt: new Date().toISOString(),
+          lastUsedAt: new Date().toISOString(),
+          status: 'active',
+        },
+      ];
+      console.log(`[SentinelStore] Generated primary gateway key: ${generatedSecret}`);
+    }
+    this.persistApiKeysToDisk();
+  }
 
-      this.auditLogs.push({
-        id: `aud-${i}`,
-        requestId: `req-live-${1000 + i}`,
-        timestamp: new Date(now - (28 - i) * 60000).toISOString(),
-        modelAlias: i % 3 === 0 ? 'company-chat' : i % 3 === 1 ? 'company-gemini' : 'company-gpt',
-        httpMethod: 'POST',
-        path: '/v1/chat/completions',
-        statusCode,
-        securityVerdict: verdict,
-        totalLatencyMs: latency,
-        gatewayLatencyMs: 18 + (i % 12),
-        upstreamLatencyMs: isBlocked ? 0 : latency - 24,
-        inputTokens: 120 + (i * 35) % 300,
-        outputTokens: isBlocked ? 0 : 85 + (i * 20) % 250,
-      });
+  private persistApiKeysToDisk() {
+    try {
+      const dir = path.dirname(KEYS_FILE_PATH);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      // Never store rawKeySecret in persistent storage, and encrypt payload with AES-256-GCM
+      const sanitized = this.apiKeys.map(({ rawKeySecret, maskedKey, ...safe }) => safe);
+      const encrypted = encryptStoragePayload(JSON.stringify(sanitized, null, 2));
+      fs.writeFileSync(KEYS_FILE_PATH, encrypted, 'utf-8');
+    } catch (err) {
+      console.warn('[SentinelStore] Failed to persist encrypted API keys to disk:', err);
     }
   }
 
@@ -189,13 +253,43 @@ export class SentinelStore {
     }
 
     if (this.events.length > 100) this.events.pop();
+
+    // Asynchronously mirror to PostgreSQL if configured
+    dbManager.recordScan(decision).catch(() => {});
   }
 
-  public recordAuditLog(log: AuditLog): void {
+  public async recordSecurityEvent(event: SecurityEvent): Promise<void> {
+    this.events.unshift(event);
+    if (this.events.length > 100) {
+      this.events.pop();
+    }
+    // Asynchronously mirror to PostgreSQL if configured
+    await dbManager.recordSecurityEvent(event).catch(() => {});
+  }
+
+  public async recordAuditLog(log: AuditLog): Promise<void> {
     this.auditLogs.unshift(log);
     if (this.auditLogs.length > 300) {
       this.auditLogs.pop();
     }
+    // Asynchronously mirror to PostgreSQL if configured
+    await dbManager.recordAuditLog(log).catch(() => {});
+  }
+
+  public async recordGatewayRequest(log: GatewayRequestLog): Promise<void> {
+    this.gatewayRequests.unshift(log);
+    if (this.gatewayRequests.length > 300) {
+      this.gatewayRequests.pop();
+    }
+    await dbManager.recordGatewayRequest(log).catch(() => {});
+  }
+
+  public async recordHealthSnapshot(snapshot: SystemHealthSnapshot): Promise<void> {
+    this.healthHistory.unshift(snapshot);
+    if (this.healthHistory.length > 100) {
+      this.healthHistory.pop();
+    }
+    await dbManager.recordHealthSnapshot(snapshot).catch(() => {});
   }
 
   public getScans(limit = 50): SecurityDecision[] {
@@ -210,40 +304,254 @@ export class SentinelStore {
     return this.events.slice(0, limit);
   }
 
+  public async getSecurityEvents(filter?: SecurityEventFilter): Promise<{ total: number; limit: number; offset: number; items: any[] }> {
+    const limit = Math.min(filter?.limit || 50, 200);
+    const offset = filter?.offset || 0;
+
+    if (dbManager.isConfigured()) {
+      try {
+        const dbResult = await dbManager.getSecurityEvents(filter);
+        if (dbResult && dbResult.items) {
+          return { total: dbResult.total, limit, offset, items: dbResult.items };
+        }
+      } catch {
+        // Fallback to local memory
+      }
+    }
+
+    let filtered = [...this.events];
+    if (filter?.category) {
+      filtered = filtered.filter(
+        (e) => (e as any).threatCategory === filter.category || (e.metadata as any)?.category === filter.category
+      );
+    }
+    if (filter?.decision) {
+      filtered = filtered.filter(
+        (e) => (e as any).decision === filter.decision || (e.eventType === 'ATTACK_BLOCKED' ? 'BLOCK' : 'REVIEW') === filter.decision
+      );
+    }
+    if (filter?.severity) {
+      filtered = filtered.filter((e) => e.severity === filter.severity);
+    }
+
+    const total = filtered.length;
+    const items = filtered.slice(offset, offset + limit);
+    return { total, limit, offset, items };
+  }
+
+  public async getGatewayRequests(filter?: GatewayRequestFilter): Promise<{ total: number; limit: number; offset: number; items: any[] }> {
+    const limit = Math.min(filter?.limit || 50, 200);
+    const offset = filter?.offset || 0;
+
+    if (dbManager.isConfigured()) {
+      try {
+        const dbResult = await dbManager.getGatewayRequests(filter);
+        if (dbResult && dbResult.items) {
+          return { total: dbResult.total, limit, offset, items: dbResult.items };
+        }
+      } catch {
+        // Fallback to local memory
+      }
+    }
+
+    let filtered: GatewayRequestLog[] = this.gatewayRequests.length > 0
+      ? [...this.gatewayRequests]
+      : this.auditLogs.map((l) => ({
+          id: l.id,
+          requestId: l.requestId,
+          timestamp: l.timestamp,
+          model: l.modelAlias,
+          requestStatus: l.statusCode < 400 ? 'success' : 'error',
+          latencyMs: l.totalLatencyMs,
+          gatewayLatencyMs: l.gatewayLatencyMs,
+          upstreamLatencyMs: l.upstreamLatencyMs || 0,
+          ragUsage: false,
+          ragBackend: 'chromadb',
+          ragMatchesCount: 0,
+          ragHighestSimilarity: 0.0,
+          finalDecision: l.securityVerdict,
+          statusCode: l.statusCode,
+        }));
+
+    if (filter?.model) {
+      filtered = filtered.filter((r) => r.model.toLowerCase().includes(filter.model!.toLowerCase()));
+    }
+    if (filter?.decision) {
+      filtered = filtered.filter((r) => r.finalDecision === filter.decision);
+    }
+    if (filter?.status) {
+      filtered = filtered.filter((r) => r.requestStatus === filter.status);
+    }
+
+    const total = filtered.length;
+    const items = filtered.slice(offset, offset + limit);
+    return { total, limit, offset, items };
+  }
+
+  public async getAuditLogsFiltered(filter?: AuditLogFilter): Promise<{ total: number; limit: number; offset: number; items: any[] }> {
+    const limit = Math.min(filter?.limit || 50, 200);
+    const offset = filter?.offset || 0;
+
+    if (dbManager.isConfigured()) {
+      try {
+        const dbResult = await dbManager.getAuditLogs(filter);
+        if (dbResult && dbResult.items) {
+          return { total: dbResult.total, limit, offset, items: dbResult.items };
+        }
+      } catch {
+        // Fallback to local
+      }
+    }
+
+    let filtered = [...this.auditLogs];
+    if (filter?.action) {
+      filtered = filtered.filter((l) => (l as any).action === filter.action);
+    }
+    if (filter?.actor) {
+      filtered = filtered.filter((l) => (l as any).actor === filter.actor);
+    }
+
+    const total = filtered.length;
+    const items = filtered.slice(offset, offset + limit);
+    return { total, limit, offset, items };
+  }
+
+  public async getHealthHistory(limit = 50): Promise<any[]> {
+    if (dbManager.isConfigured()) {
+      try {
+        const dbResult = await dbManager.getHealthHistory(limit);
+        if (dbResult && dbResult.length > 0) {
+          return dbResult;
+        }
+      } catch {
+        // Fallback
+      }
+    }
+    return this.healthHistory.slice(0, limit);
+  }
+
   public getAuditLogs(limit = 50): AuditLog[] {
     return this.auditLogs.slice(0, limit);
   }
 
   public getApiKeys(): ClientApiKey[] {
-    return this.apiKeys;
+    return this.apiKeys.map((k) => ({
+      id: k.id,
+      name: k.name,
+      keyPrefix: k.keyPrefix,
+      keyHash: k.keyHash,
+      maskedKey: k.maskedKey || `${k.keyPrefix}••••${k.keyHash.slice(-4)}`,
+      allowedModels: k.allowedModels,
+      createdAt: k.createdAt,
+      lastUsedAt: k.lastUsedAt,
+      status: k.status,
+    }));
   }
 
   public validateApiKey(providedKey: string): boolean {
     if (!providedKey) return false;
     const cleanKey = providedKey.replace(/^Bearer\s+/i, '').trim();
+    if (!cleanKey) return false;
+
+    const providedHash = sha256(cleanKey);
+
+    // Check environment key if explicitly configured
     const envKey = process.env.SENTINEL_GATEWAY_API_KEY;
-    return (
-      cleanKey === 'sentinel_sk_dev_live_gateway_key' ||
-      (Boolean(envKey) && cleanKey === envKey) ||
-      this.apiKeys.some((k) => k.status === 'active' && k.rawKeySecret === cleanKey)
+    if (envKey && envKey.trim()) {
+      const envHash = sha256(envKey.trim());
+      if (providedHash === envHash) {
+        return true;
+      }
+    }
+
+    // Check against active registered keys by SHA-256 hash
+    const matchingKey = this.apiKeys.find(
+      (k) => k.status === 'active' && k.keyHash === providedHash
     );
+
+    if (matchingKey) {
+      matchingKey.lastUsedAt = new Date().toISOString();
+      this.persistApiKeysToDisk();
+      return true;
+    }
+
+    return false;
   }
 
-  public createApiKey(name: string): ClientApiKey {
-    const randomHex = Math.random().toString(36).substring(2, 10) + Math.random().toString(36).substring(2, 10);
+  public createApiKey(name: string, allowedModels: string[] = ['*']): ClientApiKey {
+    const randomHex = crypto.randomBytes(20).toString('hex');
     const rawKeySecret = `sentinel_sk_live_${randomHex}`;
+    const keyHash = sha256(rawKeySecret);
+    const keyPrefix = 'sentinel_sk_live_';
+
     const newKey: ClientApiKey = {
-      id: `key-${Date.now()}`,
+      id: `key-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
       name: name || 'API Client',
-      keyPrefix: 'sentinel_sk_live_',
-      rawKeySecret,
-      keyHash: `hash_${rawKeySecret}`,
-      allowedModels: ['*'],
+      keyPrefix,
+      rawKeySecret, // Provided only on creation return
+      keyHash,
+      maskedKey: `${keyPrefix}••••${keyHash.slice(-4)}`,
+      allowedModels,
       createdAt: new Date().toISOString(),
       status: 'active',
     };
+
+    // Store in internal state
     this.apiKeys.push(newKey);
+    this.persistApiKeysToDisk();
+
+    // Mirror metadata to PostgreSQL (never raw key secret)
+    dbManager.recordApiKeyMetadata(newKey).catch(() => {});
+
+    this.recordSecurityEvent({
+      id: `ev-key-${Date.now()}`,
+      eventType: 'KEY_ROTATED',
+      severity: 'medium',
+      title: `Client API Key Created: ${newKey.name}`,
+      description: `New API credential generated with prefix ${keyPrefix} and access to models: [${allowedModels.join(', ')}].`,
+      timestamp: new Date().toISOString(),
+    });
+
     return newKey;
+  }
+
+  public revokeApiKey(id: string): boolean {
+    const key = this.apiKeys.find((k) => k.id === id);
+    if (!key) return false;
+    key.status = 'revoked';
+    this.persistApiKeysToDisk();
+
+    // Mirror revocation to PostgreSQL
+    dbManager.revokeApiKey(id, 'Revoked by administrator').catch(() => {});
+
+    this.recordSecurityEvent({
+      id: `ev-revoke-${Date.now()}`,
+      eventType: 'KEY_ROTATED',
+      severity: 'high',
+      title: `API Key Revoked: ${key.name}`,
+      description: `API key with prefix ${key.keyPrefix} (${key.id}) has been immediately revoked.`,
+      timestamp: new Date().toISOString(),
+    });
+
+    return true;
+  }
+
+  public deleteApiKey(id: string): boolean {
+    const idx = this.apiKeys.findIndex((k) => k.id === id);
+    if (idx === -1) return false;
+    const [deleted] = this.apiKeys.splice(idx, 1);
+    this.persistApiKeysToDisk();
+
+    this.recordSecurityEvent({
+      id: `ev-del-${Date.now()}`,
+      eventType: 'KEY_ROTATED',
+      severity: 'high',
+      title: `API Key Deleted: ${deleted.name}`,
+      description: `API key ${deleted.id} permanently purged from store.`,
+      timestamp: new Date().toISOString(),
+    });
+
+    return true;
   }
 
   public getStats() {

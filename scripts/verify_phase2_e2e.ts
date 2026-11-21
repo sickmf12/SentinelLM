@@ -2,7 +2,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 const BASE_URL = 'http://127.0.0.1:3000';
-const GATEWAY_KEY = process.env.SENTINEL_GATEWAY_API_KEY || 'sentinel_sk_dev_live_gateway_key';
+const GATEWAY_KEY = process.env.SENTINEL_GATEWAY_API_KEY || '';
 
 async function runPhase2Verification() {
   console.log('===================================================================');
@@ -150,7 +150,10 @@ endstream endobj
   const kbData = await kbRes.json();
   const ragEvalRes = await fetch(`${BASE_URL}/api/benchmarks/rag-eval`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${GATEWAY_KEY}`,
+    },
     body: JSON.stringify({ threshold: 0.50 }),
   });
   const ragEvalData = await ragEvalRes.json();

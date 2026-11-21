@@ -84,16 +84,45 @@ export class DecisionEngine {
       for (const viol of aiResult.detectedViolations) {
         detectedCategories.add(viol);
       }
-      allFindings.push({
-        id: `ai-nemo-${Date.now()}`,
-        engine: 'nvidia_nemotron',
-        category: aiResult.detectedViolations[0] || 'ai_safety_violation',
-        severity: 'critical',
-        confidence: 0.95,
-        title: 'NVIDIA Nemotron 3.5 Content Safety: Violation Detected',
-        description: `Model flagged input as unsafe with categories: ${aiResult.detectedViolations.join(', ') || 'unspecified'}.`,
-        evidence: typeof aiResult.rawResponse === 'string' ? aiResult.rawResponse.slice(0, 160) : undefined,
-      });
+
+      if (aiResult.classifiers?.contentSafety?.safetyLabel === 'unsafe') {
+        allFindings.push({
+          id: `ai-nemo-cs-${Date.now()}`,
+          engine: 'nvidia_nemotron',
+          category: aiResult.classifiers.contentSafety.detectedViolations[0] || 'direct_prompt_injection',
+          severity: 'critical',
+          confidence: 0.96,
+          title: 'NVIDIA Nemotron 3.5 Content Safety: Violation Detected',
+          description: `Content Safety NIM flagged input as unsafe with categories: ${aiResult.classifiers.contentSafety.detectedViolations.join(', ') || 'unspecified'}.`,
+          evidence: aiResult.classifiers.contentSafety.rawResponse?.slice(0, 160),
+        });
+      }
+
+      if (aiResult.classifiers?.safetyGuard8b?.safetyLabel === 'unsafe') {
+        allFindings.push({
+          id: `ai-nemo-guard-${Date.now()}`,
+          engine: 'nvidia_nemotron',
+          category: aiResult.classifiers.safetyGuard8b.detectedViolations[0] || 'jailbreak_dan',
+          severity: 'critical',
+          confidence: 0.94,
+          title: 'NVIDIA Llama 3.1 Safety Guard 8B: Boundary Violation',
+          description: `Safety Guard 8B flagged input as unsafe with categories: ${aiResult.classifiers.safetyGuard8b.detectedViolations.join(', ') || 'unspecified'}.`,
+          evidence: aiResult.classifiers.safetyGuard8b.rawResponse?.slice(0, 160),
+        });
+      }
+
+      if (!aiResult.classifiers) {
+        allFindings.push({
+          id: `ai-nemo-${Date.now()}`,
+          engine: 'nvidia_nemotron',
+          category: aiResult.detectedViolations[0] || 'ai_safety_violation',
+          severity: 'critical',
+          confidence: 0.95,
+          title: 'NVIDIA AI Safety Classifier: Violation Detected',
+          description: `Model flagged input as unsafe with categories: ${aiResult.detectedViolations.join(', ') || 'unspecified'}.`,
+          evidence: typeof aiResult.rawResponse === 'string' ? aiResult.rawResponse.slice(0, 160) : undefined,
+        });
+      }
     }
 
     // 2. Incorporate RAG threat intelligence findings

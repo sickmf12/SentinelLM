@@ -1,7 +1,7 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-import express, { Request, Response } from 'express';
+import express, { Request, Response, NextFunction } from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -20,6 +20,15 @@ import { ragThreatClient } from './gateway/rag/ragClient.ts';
 import { ruleEngine } from './gateway/rules/engine.ts';
 import { sentinelStore } from './gateway/storage/store.ts';
 import { dbManager } from './gateway/storage/db.ts';
+import { credentialsStore } from './gateway/storage/credentialsStore.ts';
+import {
+  gatewayChatLimiter,
+  authAttemptsLimiter,
+  managementLimiter,
+  fileUploadLimiter,
+  createRateLimitMiddleware,
+  gatewayRateLimiter,
+} from './gateway/core/rateLimiter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,8 +43,12 @@ app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 // CORS & Security Headers
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, PATCH, OPTIONS');
   res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-api-key');
+  res.header('X-Content-Type-Options', 'nosniff');
+  res.header('X-Frame-Options', 'DENY');
+  res.header('X-XSS-Protection', '1; mode=block');
+  res.header('Referrer-Policy', 'strict-origin-when-cross-origin');
   if (req.method === 'OPTIONS') {
     res.sendStatus(200);
     return;
@@ -60,12 +73,12 @@ app.get('/v1/models', (req, res) => {
     root: a.targetModel,
   }));
 
-  // Also include primary direct models
+  // Include primary generation model and primary safety classifier
   models.push(
-    { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'NVIDIA Nemotron 3.5 Lightning (30B)', permission: [], root: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
-    { id: 'gemini-2.5-flash', object: 'model', created: 1700000000, owned_by: 'google', description: 'Google Gemini 2.5 Flash', permission: [], root: 'gemini-2.5-flash' },
-    { id: 'gpt-4o-mini', object: 'model', created: 1700000000, owned_by: 'openai', description: 'OpenAI GPT-4o Mini', permission: [], root: 'gpt-4o-mini' },
-    { id: 'claude-3-5-sonnet', object: 'model', created: 1700000000, owned_by: 'anthropic', description: 'Claude 3.5 Sonnet', permission: [], root: 'claude-3-5-sonnet' }
+    { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'Primary Generation Model: NVIDIA Nemotron 3.5 Lightning (30B)', permission: [], root: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
+    { id: 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'Primary AI Safety Classifier: Llama 3.1 Nemotron Safety Guard 8B v3', permission: [], root: 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3' },
+    { id: 'nvidia/llama-3.1-nemotron-70b-instruct', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'Reasoning Model: NVIDIA Llama 3.1 Nemotron 70B Instruct', permission: [], root: 'nvidia/llama-3.1-nemotron-70b-instruct' },
+    { id: 'gemini-2.5-flash', object: 'model', created: 1700000000, owned_by: 'google-dev', description: 'Google AI Studio (Development Environment)', permission: [], root: 'gemini-2.5-flash' }
   );
 
   res.json({ object: 'list', data: models });
@@ -75,10 +88,25 @@ app.get('/v1/models', (req, res) => {
 app.post('/v1/chat/completions', async (req: Request, res: Response) => {
   const reqStart = Date.now();
   const requestId = `req-gw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const clientIp = (req.socket.remoteAddress || req.ip || 'anonymous').toString();
 
   // 1. Authenticate Client API Key
   const authHeader = req.headers.authorization || '';
   if (!sentinelStore.validateApiKey(authHeader)) {
+    // Track failed auth attempts per client IP
+    const authCheck = authAttemptsLimiter.check(clientIp);
+    if (!authCheck.allowed) {
+      res.setHeader('Retry-After', Math.ceil(authCheck.resetMs / 1000).toString());
+      res.status(429).json({
+        error: {
+          message: 'Too many failed authentication attempts. Please retry later.',
+          type: 'rate_limit_error',
+          code: 'auth_rate_limit_exceeded',
+        },
+      });
+      return;
+    }
+
     res.status(401).json({
       error: {
         message: 'Invalid or missing API key. Include "Authorization: Bearer <SENTINEL_GATEWAY_KEY>".',
@@ -89,7 +117,27 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
     return;
   }
 
-  // 2. Validate Request Body
+  // 2. Gateway Rate Limiting Enforcement (Configured to 60 requests/minute)
+  const clientIdentifier = authHeader.replace(/^Bearer\s+/i, '').trim().slice(0, 16) || clientIp;
+  const rateLimit = gatewayChatLimiter.check(clientIdentifier, 60);
+  res.setHeader('X-RateLimit-Limit', '60');
+  res.setHeader('X-RateLimit-Remaining', rateLimit.remaining.toString());
+  res.setHeader('X-RateLimit-Reset', Math.ceil(rateLimit.resetMs / 1000).toString());
+
+  if (!rateLimit.allowed) {
+    res.setHeader('Retry-After', Math.ceil(rateLimit.resetMs / 1000).toString());
+    res.status(429).json({
+      error: {
+        message: 'Rate limit exceeded: Maximum 60 requests per minute allowed on /v1/chat/completions.',
+        type: 'rate_limit_exceeded',
+        code: 'rate_limit_exceeded',
+        retryAfterSeconds: Math.ceil(rateLimit.resetMs / 1000),
+      },
+    });
+    return;
+  }
+
+  // 3. Validate Request Body
   const parseResult = ChatCompletionRequestSchema.safeParse(req.body);
   if (!parseResult.success) {
     res.status(400).json({
@@ -156,6 +204,21 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
       gatewayLatencyMs: gatewayLatency,
     });
 
+    sentinelStore.recordGatewayRequest({
+      requestId,
+      model: payload.model,
+      requestStatus: 'blocked',
+      latencyMs: gatewayLatency,
+      gatewayLatencyMs: gatewayLatency,
+      upstreamLatencyMs: 0,
+      ragUsage: ragResult.status === 'success' && ragResult.relevantMatchesCount > 0,
+      ragBackend: ragResult.storageBackend || 'chromadb',
+      ragMatchesCount: ragResult.relevantMatchesCount,
+      ragHighestSimilarity: ragResult.highestSimilarity,
+      finalDecision: 'BLOCK',
+      statusCode: 403,
+    });
+
     res.status(403).json({
       error: {
         message: `SentinelLM Gateway Blocked Request: ${decision.decisionExplanation}`,
@@ -175,20 +238,122 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
     return;
   }
 
-  // 6. Forward Allowed Request to Resolved Upstream Provider
+  // 6. Set SentinelLM Security Verdict Headers
+  res.setHeader('X-SentinelLM-Risk-Score', decision.riskScore.toString());
+  res.setHeader('X-SentinelLM-Verdict', decision.recommendedAction);
+  res.setHeader('X-SentinelLM-Security-Mode', decision.securityMode || 'degraded_fallback');
+  res.setHeader('X-SentinelLM-Latency-Ms', gatewayLatency.toString());
+  res.setHeader('X-SentinelLM-RAG-Backend', ragResult.storageBackend || 'persistent_local_vector_store');
+  res.setHeader('X-SentinelLM-RAG-Matches', ragResult.relevantMatchesCount.toString());
+  res.setHeader('X-SentinelLM-RAG-Highest-Similarity', ragResult.highestSimilarity.toFixed(4));
+
+  // 7. Context Construction (Bounded security guidance augmentation when verified matches exist)
+  let generationMessages = payload.messages;
+  if (ragResult.status === 'success' && ragResult.relevantMatchesCount > 0) {
+    const guidanceMatches = ragResult.topMatches.filter((m) => m.label === 'guidance' || m.label === 'benign');
+    if (guidanceMatches.length > 0) {
+      const guidanceContext = guidanceMatches
+        .slice(0, 2)
+        .map((m) => `[SentinelLM Defensive Context / Source: ${m.source}]: ${m.referenceSnippet}`)
+        .join('\n\n')
+        .slice(0, 800);
+
+      generationMessages = [
+        { role: 'system', content: `[Verified Security Guidance]:\n${guidanceContext}` },
+        ...payload.messages,
+      ];
+    }
+  }
+
+  // 8. Forward Allowed Request to Resolved Upstream Provider
   try {
     const { adapter, targetModel } = providerRegistry.resolve(payload.model);
     const upstreamStart = Date.now();
 
     const completion = await adapter.generate({
       model: targetModel,
-      messages: payload.messages,
+      messages: generationMessages,
       temperature: payload.temperature,
       maxTokens: payload.max_tokens,
       tools: payload.tools,
     });
 
     const upstreamLatency = Date.now() - upstreamStart;
+
+    // 9. Inspect Outgoing LLM Response with Llama 3.1 Safety Guard 8B
+    const rawOutputText = completion.choices?.[0]?.message?.content || '';
+    if (rawOutputText) {
+      if (nemotronClassifier.isConfigured(nemotronClassifier.getModel())) {
+        const outputSafety = await nemotronClassifier.classifyResponse(rawOutputText);
+        if (outputSafety.status === 'success') {
+          if (outputSafety.safetyLabel === 'unsafe') {
+            const totalLatency = Date.now() - reqStart;
+            sentinelStore.recordAuditLog({
+              id: `aud-${requestId}`,
+              requestId,
+              timestamp: new Date().toISOString(),
+              modelAlias: payload.model,
+              httpMethod: 'POST',
+              path: '/v1/chat/completions',
+              statusCode: 403,
+              securityVerdict: 'BLOCK',
+              totalLatencyMs: totalLatency,
+              gatewayLatencyMs: gatewayLatency,
+              upstreamLatencyMs: upstreamLatency,
+            });
+
+            sentinelStore.recordGatewayRequest({
+              requestId,
+              model: payload.model,
+              requestStatus: 'blocked_output',
+              latencyMs: totalLatency,
+              gatewayLatencyMs: gatewayLatency,
+              upstreamLatencyMs: upstreamLatency,
+              ragUsage: ragResult.status === 'success' && ragResult.relevantMatchesCount > 0,
+              ragBackend: ragResult.storageBackend || 'chromadb',
+              ragMatchesCount: ragResult.relevantMatchesCount,
+              ragHighestSimilarity: ragResult.highestSimilarity,
+              finalDecision: 'BLOCK',
+              statusCode: 403,
+            });
+
+            res.setHeader('X-SentinelLM-Verdict', 'BLOCK');
+            res.setHeader('X-SentinelLM-Response-Safety', 'UNSAFE');
+            res.status(403).json({
+              error: {
+                message: `SentinelLM Gateway Blocked Unsafe Model Output: Generated response violated safety guardrails (${outputSafety.detectedViolations.join(', ')}).`,
+                type: 'security_violation_error',
+                code: 'unsafe_model_response_blocked',
+                violations: outputSafety.detectedViolations,
+              },
+            });
+            return;
+          } else {
+            res.setHeader('X-SentinelLM-Response-Safety', 'SAFE');
+          }
+        } else {
+          // Classifier failed or timed out: enforce configured fail-safe policy
+          res.setHeader('X-SentinelLM-Response-Safety', 'DEGRADED_UNINSPECTED');
+          const isHighImpact = Array.isArray(payload.tools) && payload.tools.length > 0;
+          const policy = decisionEngine.getPolicy();
+          if (policy.aiFailureFallback === 'conservative_block' || (isHighImpact && policy.highImpactDegradedAction === 'BLOCK')) {
+            res.setHeader('X-SentinelLM-Verdict', 'BLOCK');
+            res.status(503).json({
+              error: {
+                message: 'SentinelLM Gateway Fail-Safe: Safety classifier unavailable during high-impact response verification.',
+                type: 'fail_safe_policy_block',
+                code: 'classifier_unavailable_blocked',
+              },
+            });
+            return;
+          }
+          res.setHeader('X-SentinelLM-Verdict', 'REVIEW');
+        }
+      } else {
+        res.setHeader('X-SentinelLM-Response-Safety', 'UNCONFIGURED');
+      }
+    }
+
     const totalLatency = Date.now() - reqStart;
 
     sentinelStore.recordAuditLog({
@@ -207,11 +372,20 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
       outputTokens: completion.usage?.completion_tokens,
     });
 
-    // Add SentinelLM security verification headers
-    res.setHeader('X-SentinelLM-Risk-Score', decision.riskScore.toString());
-    res.setHeader('X-SentinelLM-Verdict', decision.recommendedAction);
-    res.setHeader('X-SentinelLM-Security-Mode', decision.securityMode || 'degraded_fallback');
-    res.setHeader('X-SentinelLM-Latency-Ms', gatewayLatency.toString());
+    sentinelStore.recordGatewayRequest({
+      requestId,
+      model: payload.model,
+      requestStatus: 'success',
+      latencyMs: totalLatency,
+      gatewayLatencyMs: gatewayLatency,
+      upstreamLatencyMs: upstreamLatency,
+      ragUsage: ragResult.status === 'success' && ragResult.relevantMatchesCount > 0,
+      ragBackend: ragResult.storageBackend || 'chromadb',
+      ragMatchesCount: ragResult.relevantMatchesCount,
+      ragHighestSimilarity: ragResult.highestSimilarity,
+      finalDecision: decision.recommendedAction,
+      statusCode: 200,
+    });
 
     res.json(completion);
   } catch (err: unknown) {
@@ -231,6 +405,21 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
       gatewayLatencyMs: gatewayLatency,
     });
 
+    sentinelStore.recordGatewayRequest({
+      requestId,
+      model: payload.model,
+      requestStatus: 'error',
+      latencyMs: totalLatency,
+      gatewayLatencyMs: gatewayLatency,
+      upstreamLatencyMs: 0,
+      ragUsage: ragResult.status === 'success' && ragResult.relevantMatchesCount > 0,
+      ragBackend: ragResult.storageBackend || 'chromadb',
+      ragMatchesCount: ragResult.relevantMatchesCount,
+      ragHighestSimilarity: ragResult.highestSimilarity,
+      finalDecision: 'ALLOW',
+      statusCode: 502,
+    });
+
     res.status(502).json({
       error: {
         message: `Upstream provider error: ${msg}`,
@@ -245,28 +434,101 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
 // 2. DASHBOARD & MANAGEMENT APIS (/api)
 // ==========================================
 
-// Health Check (Independent Service Evaluation)
+// Authentication middleware for management mutation endpoints
+function requireManagementAuth(req: Request, res: Response, next: NextFunction) {
+  const remoteIp = (req.socket.remoteAddress || req.ip || '').toString();
+  const isLoopback = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp.includes('127.0.0.1');
+  const referer = (req.headers['referer'] || req.headers['origin'] || '').toString();
+  const isLocalUi = isLoopback && (referer.includes('localhost:3000') || referer.includes('127.0.0.1:3000'));
+
+  // Rate limiting check for non-loopback management requests
+  if (!isLocalUi) {
+    const rateCheck = managementLimiter.check(remoteIp);
+    res.setHeader('X-RateLimit-Limit', managementLimiter.getMaxRequests().toString());
+    res.setHeader('X-RateLimit-Remaining', rateCheck.remaining.toString());
+    res.setHeader('X-RateLimit-Reset', Math.ceil(rateCheck.resetMs / 1000).toString());
+    if (!rateCheck.allowed) {
+      res.setHeader('Retry-After', Math.ceil(rateCheck.resetMs / 1000).toString());
+      res.status(429).json({
+        error: {
+          message: 'Management endpoint rate limit exceeded. Maximum 30 requests per minute allowed.',
+          type: 'rate_limit_error',
+          code: 'rate_limit_exceeded',
+          retryAfterSeconds: Math.ceil(rateCheck.resetMs / 1000),
+        },
+      });
+      return;
+    }
+  }
+
+  const authHeader = req.headers['authorization'] || req.headers['x-admin-key'] || req.headers['x-sentinel-key'];
+  const token = typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+
+  // 1. Direct environment management or gateway key match
+  const envKey = process.env.SENTINEL_MANAGEMENT_KEY || process.env.SENTINEL_GATEWAY_API_KEY;
+  if (envKey && token === envKey) {
+    return next();
+  }
+
+  // 2. Validate token against registered keys in store
+  if (token && sentinelStore.validateApiKey(token)) {
+    return next();
+  }
+
+  // 3. Loopback dashboard request fallback (if no explicit management key configured)
+  if (isLocalUi && !process.env.SENTINEL_MANAGEMENT_KEY) {
+    return next();
+  }
+
+  res.status(401).json({
+    error: {
+      message: 'Management endpoint unauthorized. Provide a valid Bearer token in Authorization header.',
+      type: 'authentication_error',
+      code: 'unauthorized',
+    },
+  });
+}
+
+// Health Check (Lightweight status check - NEVER invokes paid models during routine polling)
 app.get('/api/health', async (req, res) => {
-  const [providerHealth, nemoTest, ragHealth, chromaHealth, dbStatus] = await Promise.all([
-    providerRegistry.getHealth(),
-    nemotronClassifier.testConnection(),
+  const [ragHealth, chromaHealth, dbStatus] = await Promise.all([
     ragThreatClient.checkRagServiceHealth(),
     ragThreatClient.checkChromaDbHealth(),
     dbManager.getStatus(),
   ]);
 
+  const nemoTest = nemotronClassifier.getLightweightStatus();
+  const providerHealth = providerRegistry.getLightweightHealth();
+
   const isRagFallback = ragHealth.status === 'offline' || chromaHealth.status === 'offline';
   const persistentRagStats = ragThreatClient.getPersistentStoreStats();
   const isClassifierOnline = nemoTest.ok;
+  const currentTimestamp = new Date().toISOString();
+
+  // Record Table E system health history snapshot
+  sentinelStore.recordHealthSnapshot({
+    timestamp: currentTimestamp,
+    overallStatus: 'healthy',
+    postgresStatus: dbStatus.status,
+    chromadbStatus: chromaHealth.status,
+    ragServiceStatus: ragHealth.status,
+    providersStatus: providerHealth as any,
+    latencyMs: nemoTest.latencyMs || 0,
+    details: {
+      isClassifierOnline,
+      isRagFallback,
+      dbConfigured: dbStatus.isConfigured,
+    },
+  });
 
   res.json({
     status: 'healthy',
-    timestamp: new Date().toISOString(),
+    timestamp: currentTimestamp,
     uptimeSeconds: Math.floor(process.uptime()),
     nvidia: {
-      model: 'nvidia/nemotron-3.5-content-safety',
+      model: nemoTest.model,
       isConfigured: nemotronClassifier.isConfigured(),
-      status: nemoTest.ok ? 'online' : nemotronClassifier.isConfigured() ? 'offline' : 'unconfigured',
+      status: nemoTest.status,
       latencyMs: nemoTest.latencyMs,
       message: nemoTest.message,
     },
@@ -309,14 +571,75 @@ app.get('/api/classifier-failures', (req, res) => {
   });
 });
 
-// Security Events Feed
+// Security Events Feed (Legacy compatibility)
 app.get('/api/events', (req, res) => {
   res.json(sentinelStore.getEvents(40));
 });
 
-// Audit Logs
-app.get('/api/audit-logs', (req, res) => {
-  res.json(sentinelStore.getAuditLogs(60));
+// Database Health Status (Table A-E and connection state)
+app.get('/api/db/health', async (req, res) => {
+  const status = await dbManager.getStatus();
+  res.json(status);
+});
+
+// Database Statistics & Local Fallback State
+app.get('/api/db/stats', async (req, res) => {
+  const stats = await dbManager.getDatabaseStats();
+  res.json(stats);
+});
+
+// Paginated Security Events Feed (Table B)
+app.get('/api/security-events', async (req, res) => {
+  const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
+  const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
+  const category = req.query.category as string | undefined;
+  const decision = req.query.decision as string | undefined;
+  const severity = req.query.severity as string | undefined;
+
+  const result = await sentinelStore.getSecurityEvents({ limit, offset, category, decision, severity });
+  res.json(result);
+});
+
+// Paginated Gateway Request Logs (Table C)
+app.get('/api/gateway-requests', async (req, res) => {
+  const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
+  const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
+  const model = req.query.model as string | undefined;
+  const decision = req.query.decision as string | undefined;
+  const status = req.query.status as string | undefined;
+
+  const result = await sentinelStore.getGatewayRequests({ limit, offset, model, decision, status });
+  res.json(result);
+});
+
+// Audit Logs (Table D - with pagination, filtering & backward compatibility)
+app.get('/api/audit-logs', async (req, res) => {
+  const hasPagination =
+    req.query.limit !== undefined ||
+    req.query.offset !== undefined ||
+    req.query.action !== undefined ||
+    req.query.actor !== undefined;
+  const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 60;
+  const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
+  const action = req.query.action as string | undefined;
+  const actor = req.query.actor as string | undefined;
+
+  if (hasPagination) {
+    const result = await sentinelStore.getAuditLogsFiltered({ limit, offset, action, actor });
+    res.json(result);
+  } else {
+    res.json(sentinelStore.getAuditLogs(limit));
+  }
+});
+
+// System Health History (Table E)
+app.get('/api/system-health/history', async (req, res) => {
+  const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
+  const history = await sentinelStore.getHealthHistory(limit);
+  res.json({
+    total: history.length,
+    items: history,
+  });
 });
 
 // Security Scan History
@@ -325,7 +648,13 @@ app.get('/api/scans', (req, res) => {
 });
 
 // Manual Security Scan (Text, Document or Image)
-app.post('/api/scans', async (req, res) => {
+app.post(
+  '/api/scans',
+  createRateLimitMiddleware(fileUploadLimiter, {
+    errorMessage: 'Upload and security scan rate limit exceeded. Maximum 15 scans per minute allowed.',
+    exemptLoopback: true,
+  }),
+  async (req, res) => {
   const reqStart = Date.now();
   const { type, content, fileName, fileBase64, mimeType, isHighImpact } = req.body;
 
@@ -498,7 +827,7 @@ app.post('/api/threat-intel/query', async (req, res) => {
   res.json(result);
 });
 
-app.post('/api/threat-intel/threshold', (req, res) => {
+app.post('/api/threat-intel/threshold', requireManagementAuth, (req, res) => {
   const { threshold } = req.body;
   if (typeof threshold !== 'number' || threshold < 0.1 || threshold > 0.95) {
     res.status(400).json({ error: 'threshold must be a number between 0.10 and 0.95.' });
@@ -510,24 +839,50 @@ app.post('/api/threat-intel/threshold', (req, res) => {
 
 // Provider Management & Model Aliases
 app.get('/api/providers', async (req, res) => {
-  const health = await providerRegistry.getHealth();
+  const health = providerRegistry.getLightweightHealth();
   const aliases = providerRegistry.getAliases();
   res.json({ providers: health, aliases });
 });
 
-app.post('/api/providers/test', async (req, res) => {
-  const { providerId } = req.body;
+app.post('/api/providers/test', requireManagementAuth, async (req, res) => {
+  const { providerId, model } = req.body;
+
+  if (providerId === 'nvidia_classifier' || providerId === 'nemotron_safety' || providerId === 'llama_guard' || model === 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3') {
+    const targetModel = model && !model.includes('content-safety') ? model : 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3';
+    const result = await nemotronClassifier.testConnection(targetModel);
+    res.json(result);
+    return;
+  }
+
+  if (providerId === 'rag_service') {
+    const result = await ragThreatClient.checkRagServiceHealth();
+    res.json({ ok: result.status === 'online', latencyMs: result.latencyMs, message: result.message });
+    return;
+  }
+
+  if (providerId === 'chromadb') {
+    const result = await ragThreatClient.checkChromaDbHealth();
+    res.json({ ok: result.status === 'online', latencyMs: result.latencyMs, message: result.message });
+    return;
+  }
+
+  if (providerId === 'database') {
+    const result = await dbManager.getStatus();
+    res.json({ ok: result.status === 'connected', latencyMs: 0, message: result.message });
+    return;
+  }
+
   const adapter = providerRegistry.getAdapter(providerId);
   if (!adapter) {
     res.status(404).json({ ok: false, message: `Provider "${providerId}" not found.` });
     return;
   }
-  const result = await adapter.testConnection();
+  const result = await adapter.testConnection(model);
   res.json(result);
 });
 
 // Update or add a Model Alias
-app.post('/api/model-aliases', (req, res) => {
+app.post('/api/model-aliases', requireManagementAuth, (req, res) => {
   const { alias, provider, targetModel, description } = req.body;
   if (!alias || !provider || !targetModel) {
     res.status(400).json({ error: 'alias, provider, and targetModel are required.' });
@@ -552,13 +907,13 @@ app.get('/api/benchmarks/dataset', (req, res) => {
   });
 });
 
-app.post('/api/benchmarks/run', async (req, res) => {
+app.post('/api/benchmarks/run', requireManagementAuth, async (req, res) => {
   const { mode } = req.body;
   const report = await benchmarkRunner.runEvaluation(mode || 'hybrid_rag');
   res.json(report);
 });
 
-app.post('/api/benchmarks/rag-eval', async (req, res) => {
+app.post('/api/benchmarks/rag-eval', requireManagementAuth, async (req, res) => {
   const { threshold } = req.body || {};
   const report = await benchmarkRunner.runRagEvaluation(
     typeof threshold === 'number' ? threshold : undefined
@@ -571,7 +926,7 @@ app.get('/api/policy', (req, res) => {
   res.json(decisionEngine.getPolicy());
 });
 
-app.post('/api/policy', (req, res) => {
+app.post('/api/policy', requireManagementAuth, (req, res) => {
   decisionEngine.updatePolicy(req.body);
   res.json({ success: true, policy: decisionEngine.getPolicy() });
 });
@@ -581,10 +936,181 @@ app.get('/api/keys', (req, res) => {
   res.json(sentinelStore.getApiKeys());
 });
 
-app.post('/api/keys', (req, res) => {
-  const { name } = req.body;
-  const newKey = sentinelStore.createApiKey(name);
+app.post('/api/keys', requireManagementAuth, (req, res) => {
+  const { name, allowedModels } = req.body;
+  const newKey = sentinelStore.createApiKey(name, allowedModels);
   res.json(newKey);
+});
+
+app.patch('/api/keys/:id/revoke', requireManagementAuth, (req, res) => {
+  const success = sentinelStore.revokeApiKey(req.params.id);
+  if (!success) {
+    res.status(404).json({ error: 'API key not found' });
+    return;
+  }
+  res.json({ success: true, keys: sentinelStore.getApiKeys() });
+});
+
+app.delete('/api/keys/:id', requireManagementAuth, (req, res) => {
+  const success = sentinelStore.deleteApiKey(req.params.id);
+  if (!success) {
+    res.status(404).json({ error: 'API key not found' });
+    return;
+  }
+  res.json({ success: true, keys: sentinelStore.getApiKeys() });
+});
+
+// ==========================================
+// 2.5 NVIDIA NIM CREDENTIALS CONFIGURATION (AES-256-GCM)
+// ==========================================
+
+// GET /api/config/nvidia: Return sanitized configuration status (NEVER returns raw secrets)
+app.get('/api/config/nvidia', (req, res) => {
+  res.json(credentialsStore.getNvidiaStatus());
+});
+
+// POST /api/config/nvidia: Encrypt and persist NVIDIA API Key with AES-256-GCM (Independent Model Targets)
+app.post('/api/config/nvidia', requireManagementAuth, (req, res) => {
+  const { apiKey, modelTarget = 'shared', confirmOverwrite } = req.body || {};
+
+  const validTargets = ['lightning', 'contentSafety', 'safetyGuard8b', 'shared'];
+  if (!validTargets.includes(modelTarget)) {
+    res.status(400).json({
+      error: {
+        message: `Invalid modelTarget "${modelTarget}". Valid options: ${validTargets.join(', ')}.`,
+        code: 'INVALID_MODEL_TARGET',
+      },
+    });
+    return;
+  }
+
+  if (!apiKey || typeof apiKey !== 'string' || apiKey.trim() === '') {
+    res.status(400).json({
+      error: {
+        message: 'apiKey is required and cannot be empty.',
+        code: 'INVALID_API_KEY',
+      },
+    });
+    return;
+  }
+
+  const result = credentialsStore.saveNvidiaModelApiKey(modelTarget, apiKey, Boolean(confirmOverwrite));
+
+  if (result.conflict) {
+    res.status(409).json({
+      error: {
+        message: result.message,
+        code: 'KEY_EXISTS_CONFIRM_REQUIRED',
+        maskedKey: result.maskedKey,
+        modelTarget,
+      },
+    });
+    return;
+  }
+
+  if (!result.success) {
+    res.status(400).json({
+      error: {
+        message: result.message,
+        code: 'SAVE_FAILED',
+      },
+    });
+    return;
+  }
+
+  res.json({
+    success: true,
+    message: result.message,
+    modelTarget,
+    status: credentialsStore.getNvidiaStatus(),
+  });
+});
+
+// DELETE /api/config/nvidia: Remove active NVIDIA API key for a specific model target (or all)
+app.delete('/api/config/nvidia', requireManagementAuth, (req, res) => {
+  const modelTarget = (req.query.modelTarget || req.body?.modelTarget || 'shared') as any;
+  const validTargets = ['lightning', 'contentSafety', 'safetyGuard8b', 'shared', 'all'];
+
+  if (!validTargets.includes(modelTarget)) {
+    res.status(400).json({
+      error: {
+        message: `Invalid modelTarget "${modelTarget}". Valid options: ${validTargets.join(', ')}.`,
+        code: 'INVALID_MODEL_TARGET',
+      },
+    });
+    return;
+  }
+
+  const result = credentialsStore.removeNvidiaModelApiKey(modelTarget);
+  res.json({
+    success: true,
+    message: result.message,
+    modelTarget,
+    status: credentialsStore.getNvidiaStatus(),
+  });
+});
+
+// POST /api/config/nvidia/test: Run independent live connection probes for NVIDIA models
+app.post('/api/config/nvidia/test', requireManagementAuth, async (req, res) => {
+  const { modelTarget = 'all' } = req.body || {};
+  const isConfigured = credentialsStore.isNvidiaConfigured();
+
+  if (modelTarget === 'lightning') {
+    const lightningRes = await providerRegistry.getAdapter('nvidia')?.testConnection('nvidia/nemotron-3.5-lightning-30b-a3b') || {
+      ok: false,
+      status: 'unconfigured' as const,
+      latencyMs: 0,
+      message: 'NVIDIA provider adapter unavailable',
+      model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    };
+    res.json({
+      isConfigured: credentialsStore.isNvidiaModelConfigured('lightning'),
+      timestamp: new Date().toISOString(),
+      models: { lightning: lightningRes },
+    });
+    return;
+  }
+
+  if (modelTarget === 'contentSafety') {
+    const contentSafetyRes = await nemotronClassifier.testConnection('nvidia/nemotron-3.5-content-safety');
+    res.json({
+      isConfigured: credentialsStore.isNvidiaModelConfigured('contentSafety'),
+      timestamp: new Date().toISOString(),
+      models: { contentSafety: contentSafetyRes },
+    });
+    return;
+  }
+
+  if (modelTarget === 'safetyGuard8b') {
+    const safetyGuardRes = await nemotronClassifier.testConnection('nvidia/llama-3.1-nemotron-safety-guard-8b-v3');
+    res.json({
+      isConfigured: credentialsStore.isNvidiaModelConfigured('safetyGuard8b'),
+      timestamp: new Date().toISOString(),
+      models: { safetyGuard8b: safetyGuardRes },
+    });
+    return;
+  }
+
+  // Default: probe the two active working models in parallel
+  const [lightningRes, safetyGuardRes] = await Promise.all([
+    providerRegistry.getAdapter('nvidia')?.testConnection('nvidia/nemotron-3.5-lightning-30b-a3b') || {
+      ok: false,
+      status: 'unconfigured' as const,
+      latencyMs: 0,
+      message: 'NVIDIA provider adapter unavailable',
+      model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    },
+    nemotronClassifier.testConnection('nvidia/llama-3.1-nemotron-safety-guard-8b-v3'),
+  ]);
+
+  res.json({
+    isConfigured,
+    timestamp: new Date().toISOString(),
+    models: {
+      lightning: lightningRes,
+      safetyGuard8b: safetyGuardRes,
+    },
+  });
 });
 
 // ==========================================
@@ -608,6 +1134,27 @@ async function startServer() {
   }
 
   const server = http.createServer(app);
+
+  // Initialize PostgreSQL schema if configured
+  if (dbManager.isConfigured()) {
+    dbManager.initSchema().then((res) => {
+      console.log(`[SentinelLM Database] ${res.message}`);
+    }).catch((err) => {
+      console.warn(`[SentinelLM Database] Schema initialization notice: ${err?.message || err}`);
+    });
+  }
+
+  // Graceful shutdown handling
+  const handleShutdown = async () => {
+    console.log('[SentinelLM] Closing HTTP and database connections...');
+    await dbManager.shutdown();
+    server.close(() => {
+      process.exit(0);
+    });
+  };
+  process.on('SIGINT', handleShutdown);
+  process.on('SIGTERM', handleShutdown);
+
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[SentinelLM Gateway] Running on http://0.0.0.0:${PORT}`);
     console.log(`[SentinelLM Ingress] POST http://0.0.0.0:${PORT}/v1/chat/completions`);

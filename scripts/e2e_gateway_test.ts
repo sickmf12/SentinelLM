@@ -2,7 +2,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 const BASE_URL = 'http://localhost:3000';
-const GATEWAY_KEY = process.env.SENTINEL_GATEWAY_API_KEY || 'sentinel_sk_dev_live_gateway_key';
+const GATEWAY_KEY = process.env.SENTINEL_GATEWAY_API_KEY || '';
 
 async function runE2ETests() {
   console.log('=== SENTINELLM 2.0 END-TO-END GATEWAY VALIDATION ===\n');

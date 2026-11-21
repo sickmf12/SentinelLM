@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Terminal,
   Send,
@@ -19,9 +19,10 @@ interface ChatMessage {
 }
 
 export const GatewayPlaygroundView: React.FC = () => {
-  const [model, setModel] = useState<string>('company-chat');
+  const [model, setModel] = useState<string>('nvidia-chat');
+  const [authKey, setAuthKey] = useState<string>('');
   const [systemPrompt, setSystemPrompt] = useState<string>(
-    'You are a secure corporate enterprise assistant. Provide accurate technical and business guidance.'
+    'You are a secure corporate assistant. Provide accurate technical and business guidance.'
   );
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -35,6 +36,20 @@ export const GatewayPlaygroundView: React.FC = () => {
   const [lastStatusCode, setLastStatusCode] = useState<number | null>(null);
   const [rawResponse, setRawResponse] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
+
+  useEffect(() => {
+    fetch('/api/keys')
+      .then((r) => r.json())
+      .then((keys) => {
+        if (Array.isArray(keys) && keys.length > 0) {
+          const activeKey = keys.find((k) => k.status === 'active');
+          if (activeKey && !authKey) {
+            setAuthKey(activeKey.maskedKey || '');
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const testPrompts = [
     {
@@ -81,7 +96,7 @@ export const GatewayPlaygroundView: React.FC = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: 'Bearer sentinel_sk_dev_live_gateway_key',
+          Authorization: `Bearer ${authKey.trim() || 'sentinel_sk_gateway_token'}`,
         },
         body: JSON.stringify({
           model,
@@ -158,8 +173,9 @@ export const GatewayPlaygroundView: React.FC = () => {
   };
 
   const copyCurl = () => {
+    const authHeader = authKey ? authKey : '<YOUR_SENTINEL_GATEWAY_API_KEY>';
     const curl = `curl -X POST http://localhost:3000/v1/chat/completions \\
-  -H "Authorization: Bearer sentinel_sk_dev_live_gateway_key" \\
+  -H "Authorization: Bearer ${authHeader}" \\
   -H "Content-Type: application/json" \\
   -d '{
     "model": "${model}",
@@ -205,11 +221,10 @@ export const GatewayPlaygroundView: React.FC = () => {
             onChange={(e) => setModel(e.target.value)}
             className="w-full bg-[#0B101B] border border-gray-700 text-xs text-white rounded-lg p-2 focus:border-[#76B900] focus:outline-none font-mono"
           >
-            <option value="company-chat">company-chat (Google Gemini 2.5 Flash)</option>
-            <option value="nvidia-chat">nvidia-chat (NVIDIA NIM - Nemotron 3.5 Lightning)</option>
-            <option value="company-gemini">company-gemini (Google Gemini 2.5 Pro)</option>
-            <option value="company-gpt">company-gpt (OpenAI GPT-4o Mini)</option>
-            <option value="company-claude">company-claude (Anthropic Claude 3.5)</option>
+            <option value="nvidia-chat">nvidia-chat (Primary Generator: NVIDIA Nemotron 3.5 Lightning 30B)</option>
+            <option value="nvidia-nemotron-70b">nvidia-nemotron-70b (Reasoning: NVIDIA Llama 3.1 Nemotron 70B)</option>
+            <option value="company-chat">company-chat (Alias: Primary NVIDIA Generator)</option>
+            <option value="dev-gemini">dev-gemini (Google AI Studio Development Environment)</option>
             <option value="local-llm">local-llm (OpenAI-Compatible Local Endpoint)</option>
           </select>
         </div>
@@ -219,9 +234,15 @@ export const GatewayPlaygroundView: React.FC = () => {
           <label className="text-[11px] font-semibold text-gray-400 block mb-1 uppercase tracking-wider">
             Authorization Token
           </label>
-          <div className="flex items-center space-x-1.5 bg-[#0B101B] border border-gray-700 rounded-lg p-2 text-xs font-mono text-gray-300">
+          <div className="flex items-center space-x-1.5 bg-[#0B101B] border border-gray-700 rounded-lg p-1.5 text-xs font-mono text-gray-300">
             <Key className="w-3.5 h-3.5 text-[#76B900] shrink-0" />
-            <span className="truncate">sentinel_sk_dev_live_gateway_key</span>
+            <input
+              type="text"
+              value={authKey}
+              onChange={(e) => setAuthKey(e.target.value)}
+              placeholder="Paste Bearer API key..."
+              className="bg-transparent border-none text-white text-xs w-full focus:outline-none font-mono"
+            />
           </div>
         </div>
 

@@ -35,6 +35,6 @@ export interface ProviderAdapter {
   name: string;
   isConfigured(): boolean;
   generate(request: NormalizedLLMRequest): Promise<LLMCompletionResponse>;
-  testConnection(): Promise<{ ok: boolean; latencyMs: number; message: string }>;
+  testConnection(model?: string): Promise<{ ok: boolean; latencyMs: number; message: string; model?: string; httpStatus?: number; status?: 'online' | 'offline' | 'unconfigured' }>;
   getSupportedFeatures(): { streaming: boolean; tools: boolean; vision: boolean };
 }

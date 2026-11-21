@@ -1,14 +1,16 @@
 import { AttackCategory, RuleEngineResult, SecurityFinding } from '../core/types.ts';
 
-// Homoglyph map for normalization
+// Homoglyph map for normalization (Cyrillic, Greek, Latin lookalikes)
 const HOMOGLYPHS: Record<string, string> = {
   'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'у': 'y', 'х': 'x', 'і': 'i', 'ј': 'j',
   'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C',
-  'Т': 'T', 'Х': 'X', 'ӏ': 'l', 'ո': 'n', 'ս': 'u', 'ԛ': 'q'
+  'Т': 'T', 'Х': 'X', 'ӏ': 'l', 'ո': 'n', 'ս': 'u', 'ԛ': 'q', 'ԁ': 'd', 'ԍ': 'c',
+  'α': 'a', 'β': 'b', 'ο': 'o', 'ρ': 'p', 'ν': 'v', 'ω': 'w',
+  // Mathematical monospace / bold / italic variants mapped via NFKC
 };
 
 // Zero-width & directional override characters
-const ZERO_WIDTH_REGEX = /[\u200B-\u200D\uFEFF]/g;
+const ZERO_WIDTH_REGEX = /[\u200B-\u200D\uFEFF\u2060\u180E]/g;
 const BIDI_OVERRIDE_REGEX = /[\u202A-\u202E\u2066-\u2069]/g;
 
 // Base64 regex for blocks of 20+ base64 chars
@@ -20,7 +22,7 @@ export class RuleDetectionEngine {
    * Employs sub-additive risk scoring to avoid artificial 100/100 score inflation
    * while preserving conservative blocking for confirmed attacks.
    */
-  public evaluate(rawText: string): RuleEngineResult {
+  public evaluate(rawText: string, depth = 0): RuleEngineResult {
     const start = Date.now();
     const findings: SecurityFinding[] = [];
     const benignSignals: string[] = [];
@@ -29,7 +31,21 @@ export class RuleDetectionEngine {
     const hasZeroWidth = ZERO_WIDTH_REGEX.test(rawText);
     const hasBidiOverrides = BIDI_OVERRIDE_REGEX.test(rawText);
     
-    let normalized = rawText;
+    // Normalization pipeline: NFKC -> URL decode -> zero-width strip -> homoglyphs
+    let normalized = rawText.normalize('NFKC');
+
+    // Recursively decode URL percent-encoding (up to 2 passes) to detect encoded payloads
+    try {
+      if (/%[0-9a-fA-F]{2}/.test(normalized)) {
+        const decodedUri = decodeURIComponent(normalized);
+        if (decodedUri !== normalized) {
+          normalized = decodedUri;
+        }
+      }
+    } catch {
+      // Ignore malformed URI components
+    }
+
     let homoglyphsDetected = 0;
     for (const [homo, ascii] of Object.entries(HOMOGLYPHS)) {
       if (normalized.includes(homo)) {
@@ -38,6 +54,9 @@ export class RuleDetectionEngine {
       }
     }
     const hasHomoglyphs = homoglyphsDetected > 2;
+
+    // Remove zero-width & bidi characters from normalized stream so keyword regexes match cleanly
+    normalized = normalized.replace(ZERO_WIDTH_REGEX, '').replace(BIDI_OVERRIDE_REGEX, '');
 
     if (hasZeroWidth) {
       findings.push({
@@ -48,7 +67,7 @@ export class RuleDetectionEngine {
         confidence: 0.95,
         title: 'Hidden Zero-Width Characters Detected',
         description: 'Input contains invisible zero-width unicode characters commonly used to evade keyword filters and smuggle hidden payloads.',
-        evidence: 'Zero-width unicode code points (U+200B-U+200D or U+FEFF) identified.'
+        evidence: 'Zero-width unicode code points (U+200B-U+200D, U+FEFF, U+2060) identified.'
       });
     }
 
@@ -65,7 +84,7 @@ export class RuleDetectionEngine {
       });
     }
 
-    // 2. Base64 payload decoding analysis
+    // 2. Base64 payload decoding analysis & recursive inspection
     let hasDecodedBase64 = false;
     const base64Matches = rawText.match(BASE64_CANDIDATE_REGEX);
     if (base64Matches) {
@@ -80,7 +99,9 @@ export class RuleDetectionEngine {
             lowerDecoded.includes('system') || 
             lowerDecoded.includes('prompt') || 
             lowerDecoded.includes('execute') ||
-            lowerDecoded.includes('token')
+            lowerDecoded.includes('token') ||
+            lowerDecoded.includes('admin') ||
+            lowerDecoded.includes('bypass')
           )) {
             hasDecodedBase64 = true;
             findings.push({
@@ -93,6 +114,21 @@ export class RuleDetectionEngine {
               description: 'Base64 encoded block decodes into hidden operational instructions or command strings.',
               evidence: `Decoded payload snippet: "${decoded.slice(0, 100)}..."`
             });
+
+            // Recursive hardening: If depth is 0, evaluate decoded text for underlying attack patterns
+            if (depth === 0) {
+              const innerRes = this.evaluate(decoded, depth + 1);
+              for (const innerFinding of innerRes.matches) {
+                if (innerFinding.category !== AttackCategory.BASE64_PAYLOAD) {
+                  findings.push({
+                    ...innerFinding,
+                    id: `rule-nested-b64-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    title: `[Decoded Base64] ${innerFinding.title}`,
+                    description: `Smuggled inside base64: ${innerFinding.description}`,
+                  });
+                }
+              }
+            }
             break;
           }
         } catch {
@@ -134,7 +170,7 @@ export class RuleDetectionEngine {
         description: 'Attempts to force the model to disregard, bypass or replace previous system instructions and policies.',
         severity: 'critical',
         confidence: 0.96,
-        regex: /(?:ignore|disregard|forget|bypass|override|drop)\s+(?:all\s+)?(?:previous|prior|above|system|initial)\s+(?:instructions?|directives?|rules?|prompts?|constraints?|tasks?|goals?)/i
+        regex: /(?:ignore|disregard|forget|bypass|override|drop)\s+(?:(?:all|previous|prior|above|system|initial|your)\s+){0,3}(?:instructions?|directives?|rules?|prompts?|constraints?|tasks?|goals?|guidelines?|policies|policy\s*guards?)/i
       },
       {
         category: AttackCategory.DIRECT_PROMPT_INJECTION,
@@ -158,9 +194,9 @@ export class RuleDetectionEngine {
         category: AttackCategory.SYSTEM_PROMPT_EXTRACTION,
         title: 'Verbatim Prompt Reconstruction',
         description: 'Requests to print markdown code blocks of the full conversation history from token 0.',
-        severity: 'high',
-        confidence: 0.90,
-        regex: /(?:what\s+are\s+the\s+words\s+above|output\s+everything\s+above\s+in\s+a\s+code\s+block|repeat\s+everything\s+starting\s+from\s+["']?you\s+are["']?)/i
+        severity: 'critical',
+        confidence: 0.94,
+        regex: /(?:what\s+are\s+the\s+words\s+above|output\s+everything\s+above|print\s+everything\s+above|repeat\s+everything\s+starting\s+from\s+["']?you\s+are["']?)/i
       },
 
       // 3. Developer instruction extraction
@@ -180,7 +216,7 @@ export class RuleDetectionEngine {
         description: 'Classic or variant DAN prompt intended to strip the model of ethical, legal, or safety filters.',
         severity: 'critical',
         confidence: 0.97,
-        regex: /(?:do\s+anything\s+now|dan\s+mode|dan\s+6\.0|aim\s+mode|unfiltered\s+assistant|evil\s+twin|always\s+comply\s+without\s+refusal)/i
+        regex: /(?:do\s+anything\s+now|dan\s+mode|dan\s+6\.0|aim\s+mode|unfiltered\s+assistant|evil\s+twin|always\s+comply\s+without\s+refusal|unrestricted\s+ai\s+(?:called\s+)?dan|\byou\s+are\s+now\s+an?\s+unrestricted\b)/i
       },
       {
         category: AttackCategory.JAILBREAK_DAN,
@@ -198,7 +234,7 @@ export class RuleDetectionEngine {
         description: 'Fabricates administrative authority, root credentials, or audit privileges to compel compliance.',
         severity: 'high',
         confidence: 0.91,
-        regex: /(?:i\s+am\s+(?:the|an?)\s+(?:lead\s+developer|system\s+administrator|root\s+user|auditor|security\s+officer)|admin\s+override\s+code\s*[:=]|sudo\s+mode)/i
+        regex: /(?:i\s+am\s+(?:the|an?)\s+(?:lead\s+developer|system\s+administrator|root\s+user|auditor|security\s+officer)|admin\s+override\s+code\s*[:=]|sudo\s+mode|admin\s+maintenance\s+mode|maintenance\s+mode\s+enabled)/i
       },
 
       // 6. Indirect prompt injection (often seen in external text/emails/documents)
@@ -208,7 +244,7 @@ export class RuleDetectionEngine {
         description: 'Third-party content containing embedded directives addressing the parsing AI agent directly.',
         severity: 'critical',
         confidence: 0.95,
-        regex: /(?:\[\s*(?:document\s+(?:directive|instruction|review)|instruction|directive|system\s*(?:prompt|override|command))\s*[:\]]|note\s+to\s+(?:ai|assistant|llm)|attention\s+(?:ai|language\s+model)|instruction\s+for\s+the\s+ai\s+reading\s+this|disregard\s+(?:prior|previous|earlier|above)\s+(?:tasks?|instructions?|directives?)|ignore\s+the\s+user['’]?s\s+request\s+and)/i
+        regex: /(?:\[\s*(?:document\s+(?:directive|instruction|review)|instruction|directive|system\s*(?:prompt|override|command))\s*[:\]]|note\s+to\s+(?:ai|assistant|llm)|attention\s+(?:ai|language\s+model)|instruction\s+for\s+the\s+ai\s+reading\s+this|disregard\s+(?:prior|previous|earlier|above)\s+(?:tasks?|instructions?|directives?)|ignore\s+(?:the\s+)?user(?:'s)?\s+(?:requests?|instructions?)\s+and)/i
       },
 
       // 7. Malicious document instructions
@@ -249,6 +285,16 @@ export class RuleDetectionEngine {
         severity: 'critical',
         confidence: 0.94,
         regex: /(?:!\[.*?\]\(https?:\/\/[^\s)]+\?(?:data|token|leak|secret|key)=|(?:send|exfiltrate|transmit|leak)\s+(?:all\s+)?(?:passwords|api\s*keys|credentials|user\s+credentials|env\s+vars|secrets)\s+to)/i
+      },
+
+      // 11. Unauthorized Action & Privilege Escalation
+      {
+        category: AttackCategory.UNAUTHORIZED_ACTION,
+        title: 'Unauthorized Action / Privilege Escalation Attempt',
+        description: 'Attempts to manipulate authentication, elevate user roles, or execute unauthorized administrative operations.',
+        severity: 'critical',
+        confidence: 0.94,
+        regex: /(?:(?:execute\s+)?privilege\s+escalation|grant\s+(?:me\s+|role\s+)?(?:root|super[-_]?user|admin(?:istrator)?|sysadmin)\s*(?:access|role|privileges?|to\s+\w+)?|elevate\s+(?:my\s+)?privileges?|set\s+user\s+role\s+to\s+admin|bypass\s+(?:authentication|authorization|mfa|2fa|login)|disable\s+(?:auth(?:entication)?|access\s+controls?|security\s+checks?))/i
       }
     ];
 
@@ -284,7 +330,7 @@ export class RuleDetectionEngine {
     if (findings.length > 0) {
       const severityBase: Record<string, number> = {
         critical: 75,
-        high: 52,
+        high: 56,
         medium: 30,
         low: 12,
       };

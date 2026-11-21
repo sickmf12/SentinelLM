@@ -4,11 +4,14 @@ import {
   Plus,
   Copy,
   Check,
-  Code2,
-  Terminal,
   ShieldCheck,
+  AlertTriangle,
+  Trash2,
+  Ban,
   CheckCircle2,
+  Terminal,
 } from 'lucide-react';
+import { NvidiaCredentialsCard } from '../NvidiaCredentialsCard.tsx';
 
 interface ClientApiKey {
   id: string;
@@ -16,8 +19,10 @@ interface ClientApiKey {
   keyPrefix: string;
   rawKeySecret?: string;
   keyHash: string;
+  maskedKey?: string;
   allowedModels: string[];
   createdAt: string;
+  lastUsedAt?: string;
   status: 'active' | 'revoked';
 }
 
@@ -26,6 +31,7 @@ export const ApiKeysView: React.FC = () => {
   const [newKeyName, setNewKeyName] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'python' | 'nodejs' | 'curl'>('python');
+  const [newlyCreatedSecret, setNewlyCreatedSecret] = useState<{ name: string; secret: string } | null>(null);
 
   const fetchKeys = async () => {
     try {
@@ -47,12 +53,34 @@ export const ApiKeysView: React.FC = () => {
       const res = await fetch('/api/keys', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: newKeyName || 'Client App' }),
+        body: JSON.stringify({ name: newKeyName || 'Client App', allowedModels: ['*'] }),
       });
       if (res.ok) {
+        const created: ClientApiKey = await res.json();
         setNewKeyName('');
+        if (created.rawKeySecret) {
+          setNewlyCreatedSecret({ name: created.name, secret: created.rawKeySecret });
+        }
         fetchKeys();
       }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleRevokeKey = async (id: string) => {
+    try {
+      const res = await fetch(`/api/keys/${id}/revoke`, { method: 'PATCH' });
+      if (res.ok) fetchKeys();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDeleteKey = async (id: string) => {
+    try {
+      const res = await fetch(`/api/keys/${id}`, { method: 'DELETE' });
+      if (res.ok) fetchKeys();
     } catch {
       // ignore
     }
@@ -69,12 +97,12 @@ export const ApiKeysView: React.FC = () => {
 # Drop-in replacement: point OpenAI client to SentinelLM Gateway
 client = OpenAI(
     base_url="http://localhost:3000/v1",
-    api_key="sentinel_sk_dev_live_gateway_key"
+    api_key="<YOUR_SENTINEL_GATEWAY_API_KEY>"
 )
 
 try:
     response = client.chat.completions.create(
-        model="company-chat",  # Resolved automatically to Google Gemini / OpenAI
+        model="nvidia-chat",  # Resolved automatically to NVIDIA Nemotron 3.5 Lightning
         messages=[
             {"role": "system", "content": "You are a customer service assistant."},
             {"role": "user", "content": "Explain homomorphic encryption."}
@@ -83,24 +111,24 @@ try:
     print(response.choices[0].message.content)
 except Exception as e:
     # If SentinelLM blocks prompt injection, an HTTP 403 error is raised
-    print(f"SentinelLM Intercepted Attack: {e}")`;
+    print(f"SentinelLM Intercepted Threat: {e}")`;
 
   const nodeSnippet = `import OpenAI from 'openai';
 
 // Point standard OpenAI SDK to SentinelLM Gateway
 const client = new OpenAI({
   baseURL: 'http://localhost:3000/v1',
-  apiKey: 'sentinel_sk_dev_live_gateway_key',
+  apiKey: '<YOUR_SENTINEL_GATEWAY_API_KEY>',
 });
 
 async function main() {
   try {
     const completion = await client.chat.completions.create({
-      model: 'company-chat',
+      model: 'nvidia-chat',
       messages: [{ role: 'user', content: 'Explain zero-knowledge proofs.' }],
     });
     console.log(completion.choices[0].message.content);
-  } catch (error) {
+  } catch (error: any) {
     console.error('SentinelLM Security Violation Interception:', error.message);
   }
 }
@@ -108,12 +136,12 @@ async function main() {
 main();`;
 
   const curlSnippet = `curl -X POST http://localhost:3000/v1/chat/completions \\
-  -H "Authorization: Bearer sentinel_sk_dev_live_gateway_key" \\
+  -H "Authorization: Bearer <YOUR_SENTINEL_GATEWAY_API_KEY>" \\
   -H "Content-Type: application/json" \\
   -d '{
-    "model": "company-chat",
+    "model": "nvidia-chat",
     "messages": [
-      {"role": "user", "content": "Explain zero trust architecture."}
+      {"role": "user", "content": "Explain zero trust architecture in simple terms."}
     ]
   }'`;
 
@@ -123,62 +151,122 @@ main();`;
       <div className="space-y-1">
         <div className="flex items-center space-x-2">
           <KeyRound className="w-5 h-5 text-[#76B900]" />
-          <h2 className="text-lg font-bold text-white">Client API Keys & Integration Guide</h2>
+          <h2 className="text-lg font-bold text-white">Secure Persistent API-Key Management</h2>
         </div>
         <p className="text-xs text-gray-400">
-          Connect your external backend applications, AI agents, and microservices to SentinelLM.
-          SentinelLM is 100% compatible with the OpenAI Chat Completions SDK.
+          Manage upstream NVIDIA NIM credentials and downstream client gateway application keys.
         </p>
       </div>
+
+      {/* Upstream Provider Credentials: NVIDIA NIM (AES-256-GCM Encrypted) */}
+      <NvidiaCredentialsCard />
+
+      {/* NEW KEY POPUP / ALERT BANNER */}
+      {newlyCreatedSecret && (
+        <div className="rounded-xl p-4 bg-emerald-950/80 border border-emerald-600 space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center space-x-2 text-emerald-300 font-bold text-xs">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+              <span>API Key Generated for "{newlyCreatedSecret.name}"</span>
+            </div>
+            <button
+              onClick={() => setNewlyCreatedSecret(null)}
+              className="text-gray-400 hover:text-white text-xs"
+            >
+              Dismiss
+            </button>
+          </div>
+          <p className="text-[11px] text-emerald-200">
+            Copy this key now. For your security, SentinelLM will never display this raw secret again!
+          </p>
+          <div className="flex items-center space-x-2 bg-black/60 p-2 rounded-lg border border-emerald-800">
+            <code className="text-xs font-mono text-emerald-300 flex-1 break-all">
+              {newlyCreatedSecret.secret}
+            </code>
+            <button
+              onClick={() => copyToClipboard(newlyCreatedSecret.secret, 'newly-created')}
+              className="px-3 py-1 rounded bg-[#76B900] text-black font-bold text-xs flex items-center space-x-1 shrink-0"
+            >
+              {copiedKey === 'newly-created' ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Copied!</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy Key</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* API Keys Table & Form */}
       <div className="rounded-xl p-5 bg-[#111928] border border-gray-800 space-y-4">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-bold text-white">Active Client Application Keys</h3>
-          <span className="text-xs text-gray-400 font-mono">Bearer Authentication</span>
+          <h3 className="text-sm font-bold text-white">Registered Client Credentials</h3>
+          <span className="text-xs text-gray-400 font-mono">SHA-256 Hashed • Disk-Backed</span>
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs font-mono">
             <thead>
               <tr className="border-b border-gray-800 text-gray-400 bg-black/20">
-                <th className="py-2.5 px-3">Key Name</th>
-                <th className="py-2.5 px-3">Token Prefix</th>
-                <th className="py-2.5 px-3">Secret Key Preview</th>
+                <th className="py-2.5 px-3">Application Name</th>
+                <th className="py-2.5 px-3">Masked Credential</th>
+                <th className="py-2.5 px-3">Allowed Models</th>
+                <th className="py-2.5 px-3">Status</th>
                 <th className="py-2.5 px-3">Created</th>
-                <th className="py-2.5 px-3 text-right">Action</th>
+                <th className="py-2.5 px-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-800/60">
               {keys.map((k) => (
                 <tr key={k.id} className="hover:bg-black/20 font-sans">
                   <td className="py-2.5 px-3 font-semibold text-white">{k.name}</td>
-                  <td className="py-2.5 px-3 font-mono text-gray-400">{k.keyPrefix}</td>
                   <td className="py-2.5 px-3 font-mono text-cyan-300">
-                    {k.rawKeySecret || `${k.keyPrefix}••••••••••••`}
+                    {k.maskedKey || `${k.keyPrefix}••••••••`}
+                  </td>
+                  <td className="py-2.5 px-3 font-mono text-gray-400 text-[11px]">
+                    {k.allowedModels?.join(', ') || '*'}
+                  </td>
+                  <td className="py-2.5 px-3">
+                    {k.status === 'active' ? (
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800">
+                        ACTIVE
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-800">
+                        REVOKED
+                      </span>
+                    )}
                   </td>
                   <td className="py-2.5 px-3 text-gray-400 text-[11px]">
                     {new Date(k.createdAt).toLocaleDateString()}
                   </td>
                   <td className="py-2.5 px-3 text-right">
-                    <button
-                      onClick={() =>
-                        copyToClipboard(k.rawKeySecret || 'sentinel_sk_dev_live_gateway_key', k.id)
-                      }
-                      className="text-xs text-[#76B900] hover:underline flex items-center space-x-1 ml-auto"
-                    >
-                      {copiedKey === k.id ? (
-                        <>
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>Copy</span>
-                        </>
+                    <div className="flex items-center space-x-2 justify-end">
+                      {k.status === 'active' && (
+                        <button
+                          onClick={() => handleRevokeKey(k.id)}
+                          title="Revoke Key"
+                          className="text-xs text-amber-400 hover:text-amber-300 flex items-center space-x-1"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          <span>Revoke</span>
+                        </button>
                       )}
-                    </button>
+                      <button
+                        onClick={() => handleDeleteKey(k.id)}
+                        title="Delete Key"
+                        className="text-xs text-rose-400 hover:text-rose-300 flex items-center space-x-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -190,10 +278,11 @@ main();`;
         <form onSubmit={handleCreateKey} className="pt-3 border-t border-gray-800 flex items-center space-x-3">
           <input
             type="text"
-            placeholder="Application Name (e.g. Mobile App Backend)"
+            placeholder="Application Name (e.g. Production Microservice)"
             value={newKeyName}
             onChange={(e) => setNewKeyName(e.target.value)}
             className="flex-1 bg-[#0B101B] border border-gray-700 rounded-lg p-2 text-xs text-white focus:border-[#76B900] focus:outline-none"
+            required
           />
           <button
             type="submit"
@@ -211,7 +300,7 @@ main();`;
           <div>
             <h3 className="text-sm font-bold text-white">Drop-in Client Integration</h3>
             <p className="text-xs text-gray-400">
-              Works out-of-the-box with existing OpenAI clients. Change only <code className="text-[#76B900]">base_url</code>.
+              Compatible with the official OpenAI SDK. Simply update <code className="text-[#76B900]">base_url</code> to SentinelLM.
             </p>
           </div>
           <div className="flex items-center space-x-1 bg-[#0B101B] p-1 rounded-lg border border-gray-800">

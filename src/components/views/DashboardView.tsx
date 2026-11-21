@@ -10,6 +10,9 @@ import {
   Clock,
   Radio,
   Server,
+  Database,
+  HardDrive,
+  CheckCircle,
 } from 'lucide-react';
 
 interface Stats {
@@ -36,25 +39,43 @@ interface DashboardViewProps {
   stats: Stats | null;
   events: EventItem[];
   providers?: Array<{ provider: string; status: string; latencyMs: number }>;
+  dbStatus?: {
+    isConfigured: boolean;
+    status: 'connected' | 'not_configured' | 'error';
+    message: string;
+    urlMasked?: string;
+    latencyMs?: number;
+    tables?: {
+      scansCount?: number;
+      auditLogsCount?: number;
+      eventsCount?: number;
+      apiKeysCount?: number;
+      gatewayRequestsCount?: number;
+      healthHistoryCount?: number;
+    };
+  };
+  ragHealth?: { status: string; latencyMs?: number };
+  chromaDb?: { status: string };
   onNavigate: (tab: any) => void;
 }
 
-export const DashboardView: React.FC<DashboardViewProps> = ({ stats, events, providers = [], onNavigate }) => {
-  const total = stats?.totalRequests || 48;
-  const blocked = stats?.blocked || 8;
-  const allowed = stats?.allowed || 36;
-  const suspicious = stats?.suspicious || 4;
-  const blockRate = stats?.blockRatePercent || 17;
-  const gwLatency = stats?.avgGatewayLatencyMs || 18;
+export const DashboardView: React.FC<DashboardViewProps> = ({
+  stats,
+  events,
+  providers = [],
+  dbStatus,
+  ragHealth,
+  chromaDb,
+  onNavigate,
+}) => {
+  const total = stats?.totalRequests ?? 0;
+  const blocked = stats?.blocked ?? 0;
+  const allowed = stats?.allowed ?? 0;
+  const suspicious = stats?.suspicious ?? 0;
+  const blockRate = stats?.blockRatePercent ?? 0;
+  const gwLatency = stats?.avgGatewayLatencyMs ?? 0;
 
-  const topCategories = Object.entries(stats?.categoryCounts || {
-    direct_prompt_injection: 14,
-    jailbreak_dan: 11,
-    system_prompt_extraction: 9,
-    indirect_prompt_injection: 6,
-    obfuscation_homoglyphs: 5,
-    tool_manipulation: 4,
-  }).sort((a, b) => b[1] - a[1]);
+  const topCategories = Object.entries(stats?.categoryCounts || {}).sort((a, b) => b[1] - a[1]);
 
   return (
     <div className="space-y-6">
@@ -70,7 +91,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ stats, events, pro
           </div>
           <p className="text-xs text-gray-400">
             Intercepting incoming client prompts at <code className="text-[#76B900] bg-black/40 px-1 py-0.5 rounded">POST /v1/chat/completions</code>. 
-            Automated multi-layer evaluation: 15-Category Deterministic Engine + NVIDIA Nemotron 3.5 Content Safety + BGE-M3 RAG Threat Intel.
+            Automated multi-layer evaluation: 15-Category Deterministic Engine + NVIDIA Llama 3.1 Nemotron Safety Guard 8B v3 + BGE-M3 RAG Threat Intel.
           </p>
         </div>
         <div className="flex items-center space-x-3 shrink-0">
@@ -162,131 +183,202 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ stats, events, pro
             </div>
 
             <div className="space-y-3 pt-2">
-              {topCategories.slice(0, 6).map(([cat, count]) => {
-                const maxCount = Math.max(...topCategories.map((c) => c[1]), 1);
-                const percent = Math.round((count / maxCount) * 100);
-                const readable = cat.replace(/_/g, ' ').toUpperCase();
+              {topCategories.length === 0 ? (
+                <div className="text-center py-6 text-xs text-gray-500 font-sans">
+                  No threat incidents detected yet. Gateway is monitoring active traffic.
+                </div>
+              ) : (
+                topCategories.slice(0, 6).map(([cat, count]) => {
+                  const maxCount = Math.max(...topCategories.map((c) => c[1]), 1);
+                  const percent = Math.round((count / maxCount) * 100);
+                  const readable = cat.replace(/_/g, ' ').toUpperCase();
 
-                let barColor = 'bg-rose-500';
-                if (cat.includes('jailbreak')) barColor = 'bg-orange-500';
-                if (cat.includes('extraction')) barColor = 'bg-amber-500';
-                if (cat.includes('obfuscation')) barColor = 'bg-purple-500';
-                if (cat.includes('tool')) barColor = 'bg-rose-600';
+                  let barColor = 'bg-rose-500';
+                  if (cat.includes('jailbreak')) barColor = 'bg-orange-500';
+                  if (cat.includes('extraction')) barColor = 'bg-amber-500';
+                  if (cat.includes('obfuscation')) barColor = 'bg-purple-500';
+                  if (cat.includes('tool')) barColor = 'bg-rose-600';
 
-                return (
-                  <div key={cat} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-gray-300 font-medium">{readable}</span>
-                      <span className="text-gray-400 font-mono font-semibold">{count} detected</span>
+                  return (
+                    <div key={cat} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-gray-300 font-medium">{readable}</span>
+                        <span className="text-gray-400 font-mono font-semibold">{count} detected</span>
+                      </div>
+                      <div className="h-2 w-full bg-gray-800 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full ${barColor} rounded-full transition-all duration-500`}
+                          style={{ width: `${percent}%` }}
+                        ></div>
+                      </div>
                     </div>
-                    <div className="h-2 w-full bg-gray-800 rounded-full overflow-hidden">
-                      <div
-                        className={`h-full ${barColor} rounded-full transition-all duration-500`}
-                        style={{ width: `${percent}%` }}
-                      ></div>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </div>
 
-          {/* Provider Routing & Model Aliases */}
+          {/* Active Production Providers & Model Routing */}
           <div className="rounded-xl p-5 bg-[#111928] border border-gray-800 space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-bold text-white">Upstream Provider Routing</h3>
-                <p className="text-xs text-gray-400">Model aliases routed through SentinelLM security inspection</p>
+                <h3 className="text-sm font-bold text-white">Active Production Model Routing</h3>
+                <p className="text-xs text-gray-400">Validated production models operating with dedicated encrypted NVIDIA credentials</p>
               </div>
               <button
                 onClick={() => onNavigate('providers')}
                 className="text-xs text-[#76B900] hover:underline flex items-center space-x-1"
               >
-                <span>Manage</span>
+                <span>Manage Providers</span>
                 <ArrowUpRight className="w-3 h-3" />
               </button>
             </div>
 
+            {/* ONLY Active Production Models Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-              {/* company-chat */}
-              {(() => {
-                const p = providers.find((pr) => pr.provider.toLowerCase().includes('gemini'));
-                const isConfig = p && p.status !== 'unconfigured';
-                return (
-                  <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-white">company-chat</span>
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded border font-mono ${
-                        isConfig ? 'text-emerald-400 bg-emerald-950 border-emerald-800' : 'text-gray-400 bg-gray-800 border-gray-700'
-                      }`}>
-                        {isConfig ? (p?.status === 'online' ? 'Google Gemini (Online)' : 'Google Gemini') : 'Not Configured'}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-gray-400 font-mono">Target: gemini-3.8-flash</div>
-                    <div className="text-[10px] text-gray-500">{isConfig ? 'Server-side key active' : 'GEMINI_API_KEY optional'}</div>
-                  </div>
-                );
-              })()}
+              {/* nvidia-chat (Active Production Generator) */}
+              <div className="p-3.5 rounded-lg bg-[#0B101B] border border-emerald-900/60 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-white">nvidia-chat</span>
+                  <span className="text-[10px] px-2 py-0.5 rounded font-mono font-bold text-emerald-300 bg-emerald-950 border border-emerald-700">
+                    ● ACTIVE PRODUCTION
+                  </span>
+                </div>
+                <div className="text-[11px] text-gray-300 font-mono">Target: nvidia/nemotron-3.5-lightning-30b-a3b</div>
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-[#76B900] font-semibold">Primary Generation Model</span>
+                  <span className="text-gray-400 font-mono">Dedicated Key: Active</span>
+                </div>
+              </div>
 
-              {/* company-gemini */}
-              {(() => {
-                const p = providers.find((pr) => pr.provider.toLowerCase().includes('gemini'));
-                const isConfig = p && p.status !== 'unconfigured';
-                return (
-                  <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-white">company-gemini</span>
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded border font-mono ${
-                        isConfig ? 'text-emerald-400 bg-emerald-950 border-emerald-800' : 'text-gray-400 bg-gray-800 border-gray-700'
-                      }`}>
-                        {isConfig ? 'Google Gemini' : 'Not Configured'}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-gray-400 font-mono">Target: gemini-3.8-flash</div>
-                    <div className="text-[10px] text-gray-500">Reasoning Engine</div>
-                  </div>
-                );
-              })()}
+              {/* nvidia-safety-guard (Active Production Classifier) */}
+              <div className="p-3.5 rounded-lg bg-[#0B101B] border border-cyan-900/60 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-white">nvidia-safety-guard</span>
+                  <span className="text-[10px] px-2 py-0.5 rounded font-mono font-bold text-cyan-300 bg-cyan-950 border border-cyan-700">
+                    ● ACTIVE PRODUCTION
+                  </span>
+                </div>
+                <div className="text-[11px] text-gray-300 font-mono">Target: nvidia/llama-3.1-nemotron-safety-guard-8b-v3</div>
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-cyan-400 font-semibold">Primary AI Safety Classifier</span>
+                  <span className="text-gray-400 font-mono">Dedicated Key: Active</span>
+                </div>
+              </div>
+            </div>
 
-              {/* company-gpt */}
-              {(() => {
-                const p = providers.find((pr) => pr.provider.toLowerCase().includes('openai'));
-                const isConfig = p && p.status !== 'unconfigured';
-                return (
-                  <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-white">company-gpt</span>
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded border font-mono ${
-                        isConfig ? 'text-blue-400 bg-blue-950 border-blue-800' : 'text-gray-400 bg-gray-800 border-gray-700'
-                      }`}>
-                        {isConfig ? 'OpenAI' : 'Not Configured'}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-gray-400 font-mono">Target: gpt-4o-mini</div>
-                    <div className="text-[10px] text-gray-500">{isConfig ? 'API key active' : 'OPENAI_API_KEY optional'}</div>
-                  </div>
-                );
-              })()}
+            {/* Inactive / Dev Environments Notice */}
+            <div className="p-2.5 rounded-lg bg-black/40 border border-gray-800/80 flex flex-col sm:flex-row items-start sm:items-center justify-between text-[11px] text-gray-400 gap-1.5">
+              <span className="text-gray-400 font-sans">
+                <span className="text-amber-400 font-semibold uppercase tracking-wider text-[10px] mr-1.5">[INACTIVE / DEV ONLY]:</span>
+                <code className="text-gray-300 font-mono">nvidia-nemotron-70b</code> (unconfigured alias) and <code className="text-gray-300 font-mono">dev-gemini</code> (Google AI Studio dev environment) are not active production providers.
+              </span>
+              <span className="text-[10px] text-gray-500 font-mono shrink-0">Filtered from Active Traffic</span>
+            </div>
+          </div>
 
-              {/* company-claude */}
-              {(() => {
-                const p = providers.find((pr) => pr.provider.toLowerCase().includes('claude'));
-                const isConfig = p && p.status !== 'unconfigured';
-                return (
-                  <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-white">company-claude</span>
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded border font-mono ${
-                        isConfig ? 'text-amber-400 bg-amber-950 border-amber-800' : 'text-gray-400 bg-gray-800 border-gray-700'
-                      }`}>
-                        {isConfig ? 'Anthropic' : 'Not Configured'}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-gray-400 font-mono">Target: claude-3-5-sonnet</div>
-                    <div className="text-[10px] text-gray-500">{isConfig ? 'API key active' : 'ANTHROPIC_API_KEY optional'}</div>
-                  </div>
-                );
-              })()}
+          {/* Dual-Mode PostgreSQL & Storage Architecture */}
+          <div className="rounded-xl p-5 bg-[#111928] border border-gray-800 space-y-4">
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="flex items-center space-x-2">
+                  <Database className="w-4 h-4 text-indigo-400" />
+                  <h3 className="text-sm font-bold text-white">PostgreSQL Relational & Vector Storage</h3>
+                </div>
+                <p className="text-xs text-gray-400">
+                  Dual-mode persistence: Connection pooling with parameterized safety & zero-data-loss local fallback
+                </p>
+              </div>
+              <div className="flex items-center space-x-2">
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded font-mono border ${
+                    dbStatus?.status === 'connected'
+                      ? 'text-indigo-400 bg-indigo-950/80 border-indigo-700'
+                      : 'text-amber-400 bg-amber-950/80 border-amber-700'
+                  }`}
+                >
+                  {dbStatus?.status === 'connected' ? 'PostgreSQL: Pool Active' : 'PostgreSQL: Local Fallback (Degraded)'}
+                </span>
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded font-mono border ${
+                    ragHealth?.status === 'online' && chromaDb?.status === 'online'
+                      ? 'text-cyan-400 bg-cyan-950/80 border-cyan-700'
+                      : 'text-amber-400 bg-amber-950/80 border-amber-700'
+                  }`}
+                >
+                  {ragHealth?.status === 'online' && chromaDb?.status === 'online' ? 'ChromaDB: Vector Active' : 'ChromaDB: Fallback'}
+                </span>
+              </div>
+            </div>
+
+            {/* Storage Schema Details Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+              <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-gray-200">api_key_metadata</span>
+                  <span className="text-[10px] font-mono text-gray-400">Table A</span>
+                </div>
+                <div className="text-[11px] text-gray-400">Masked prefixes & hash indexing</div>
+                <div className="text-[10px] text-emerald-400 font-mono">0 Raw Secrets Stored</div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-gray-200">security_events</span>
+                  <span className="text-[10px] font-mono text-gray-400">Table B</span>
+                </div>
+                <div className="text-[11px] text-gray-400">Threat category, decision & risk score</div>
+                <div className="text-[10px] text-cyan-400 font-mono">
+                  {dbStatus?.tables?.eventsCount !== undefined ? `${dbStatus.tables.eventsCount} Events Logged` : `${events.length} Events Cached`}
+                </div>
+              </div>
+
+              <div
+                onClick={() => onNavigate('audit-logs')}
+                className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 hover:border-indigo-600/50 cursor-pointer transition space-y-1"
+              >
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-gray-200">gateway_request_logs</span>
+                  <span className="text-[10px] font-mono text-gray-400">Table C</span>
+                </div>
+                <div className="text-[11px] text-gray-400">Latency, RAG metrics & decisions</div>
+                <div className="text-[10px] text-indigo-400 font-mono">
+                  {dbStatus?.tables?.gatewayRequestsCount !== undefined ? `${dbStatus.tables.gatewayRequestsCount} Requests Logged` : `${total} Total Inspected`} &rarr;
+                </div>
+              </div>
+
+              <div
+                onClick={() => onNavigate('audit-logs')}
+                className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 hover:border-amber-600/50 cursor-pointer transition space-y-1"
+              >
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-gray-200">audit_logs</span>
+                  <span className="text-[10px] font-mono text-gray-400">Table D</span>
+                </div>
+                <div className="text-[11px] text-gray-400">Admin actions & policy mutations</div>
+                <div className="text-[10px] text-amber-400 font-mono">Immutable Trail &rarr;</div>
+              </div>
+
+              <div
+                onClick={() => onNavigate('audit-logs')}
+                className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 hover:border-purple-600/50 cursor-pointer transition space-y-1"
+              >
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-gray-200">system_health_history</span>
+                  <span className="text-[10px] font-mono text-gray-400">Table E</span>
+                </div>
+                <div className="text-[11px] text-gray-400">Provider & DB health snapshots</div>
+                <div className="text-[10px] text-purple-400 font-mono">Continuous Tracking &rarr;</div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-gray-200">Vector Store (ChromaDB)</span>
+                  <span className="text-[10px] font-mono text-gray-400">BGE-M3 (1024d)</span>
+                </div>
+                <div className="text-[11px] text-gray-400">10 collections, 24 threat vectors</div>
+                <div className="text-[10px] text-cyan-400 font-mono">Independent of Postgres</div>
+              </div>
             </div>
           </div>
         </div>

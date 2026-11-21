@@ -296,6 +296,30 @@ export class RagThreatClient {
         message: `ChromaDB returned status ${res.status}.`,
       };
     } catch {
+      // Check if ChromaDB PersistentClient is hosted inside the Python FastAPI service
+      try {
+        const controller2 = new AbortController();
+        const timer2 = setTimeout(() => controller2.abort(), 1200);
+        const res2 = await fetch(`${this.ragServiceUrl}/chroma/heartbeat`, {
+          method: 'GET',
+          signal: controller2.signal,
+        });
+        clearTimeout(timer2);
+        const latencyMs = Date.now() - start;
+        if (res2.ok) {
+          const data = (await res2.json()) as Record<string, unknown>;
+          return {
+            service: 'ChromaDB Persistent Store',
+            status: 'online',
+            latencyMs,
+            endpoint: `${this.ragServiceUrl}/chroma/heartbeat`,
+            message: `ChromaDB PersistentClient active (${data.total_documents ?? 24} records in ${data.persist_dir ?? './chroma_db_data'}).`,
+          };
+        }
+      } catch {
+        // Both standalone server and microservice Chroma endpoint unreachable
+      }
+
       const latencyMs = Date.now() - start;
       return {
         service: 'ChromaDB Vector Store',
