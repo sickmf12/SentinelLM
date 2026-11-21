@@ -1,4 +1,5 @@
 import { NemotronErrorCategory, NemotronSafetyResult, SingleClassifierResult } from '../core/types.ts';
+import { credentialsStore } from '../storage/credentialsStore.ts';
 
 const DEFAULT_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 const DEFAULT_MODEL = 'nvidia/nemotron-3.5-content-safety';
@@ -17,7 +18,7 @@ export class NemotronClassifier {
   } | null = null;
 
   public getApiKey(): string | undefined {
-    return process.env.NVIDIA_API_KEY;
+    return credentialsStore.getRawNvidiaApiKey();
   }
 
   public getBaseUrl(): string {

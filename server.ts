@@ -20,7 +20,15 @@ import { ragThreatClient } from './gateway/rag/ragClient.ts';
 import { ruleEngine } from './gateway/rules/engine.ts';
 import { sentinelStore } from './gateway/storage/store.ts';
 import { dbManager } from './gateway/storage/db.ts';
-import { gatewayRateLimiter } from './gateway/core/rateLimiter.ts';
+import { credentialsStore } from './gateway/storage/credentialsStore.ts';
+import {
+  gatewayChatLimiter,
+  authAttemptsLimiter,
+  managementLimiter,
+  fileUploadLimiter,
+  createRateLimitMiddleware,
+  gatewayRateLimiter,
+} from './gateway/core/rateLimiter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -81,10 +89,25 @@ app.get('/v1/models', (req, res) => {
 app.post('/v1/chat/completions', async (req: Request, res: Response) => {
   const reqStart = Date.now();
   const requestId = `req-gw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const clientIp = (req.socket.remoteAddress || req.ip || 'anonymous').toString();
 
   // 1. Authenticate Client API Key
   const authHeader = req.headers.authorization || '';
   if (!sentinelStore.validateApiKey(authHeader)) {
+    // Track failed auth attempts per client IP
+    const authCheck = authAttemptsLimiter.check(clientIp);
+    if (!authCheck.allowed) {
+      res.setHeader('Retry-After', Math.ceil(authCheck.resetMs / 1000).toString());
+      res.status(429).json({
+        error: {
+          message: 'Too many failed authentication attempts. Please retry later.',
+          type: 'rate_limit_error',
+          code: 'auth_rate_limit_exceeded',
+        },
+      });
+      return;
+    }
+
     res.status(401).json({
       error: {
         message: 'Invalid or missing API key. Include "Authorization: Bearer <SENTINEL_GATEWAY_KEY>".',
@@ -95,25 +118,27 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
     return;
   }
 
-  // Rate Limiting Enforcement
-  const clientIdentifier = authHeader.replace(/^Bearer\s+/i, '').trim().slice(0, 16) || req.ip || 'anonymous';
-  const rateLimit = gatewayRateLimiter.check(clientIdentifier);
-  res.setHeader('X-RateLimit-Limit', '120');
+  // 2. Gateway Rate Limiting Enforcement (Configured to 60 requests/minute)
+  const clientIdentifier = authHeader.replace(/^Bearer\s+/i, '').trim().slice(0, 16) || clientIp;
+  const rateLimit = gatewayChatLimiter.check(clientIdentifier, 60);
+  res.setHeader('X-RateLimit-Limit', '60');
   res.setHeader('X-RateLimit-Remaining', rateLimit.remaining.toString());
   res.setHeader('X-RateLimit-Reset', Math.ceil(rateLimit.resetMs / 1000).toString());
 
   if (!rateLimit.allowed) {
+    res.setHeader('Retry-After', Math.ceil(rateLimit.resetMs / 1000).toString());
     res.status(429).json({
       error: {
-        message: 'Rate limit exceeded: Maximum 120 requests per minute allowed.',
+        message: 'Rate limit exceeded: Maximum 60 requests per minute allowed on /v1/chat/completions.',
         type: 'rate_limit_exceeded',
         code: 'rate_limit_exceeded',
+        retryAfterSeconds: Math.ceil(rateLimit.resetMs / 1000),
       },
     });
     return;
   }
 
-  // 2. Validate Request Body
+  // 3. Validate Request Body
   const parseResult = ChatCompletionRequestSchema.safeParse(req.body);
   if (!parseResult.success) {
     res.status(400).json({
@@ -271,6 +296,31 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
 
 // Authentication middleware for management mutation endpoints
 function requireManagementAuth(req: Request, res: Response, next: NextFunction) {
+  const remoteIp = (req.socket.remoteAddress || req.ip || '').toString();
+  const isLoopback = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp.includes('127.0.0.1');
+  const referer = (req.headers['referer'] || req.headers['origin'] || '').toString();
+  const isLocalUi = isLoopback && (referer.includes('localhost:3000') || referer.includes('127.0.0.1:3000'));
+
+  // Rate limiting check for non-loopback management requests
+  if (!isLocalUi) {
+    const rateCheck = managementLimiter.check(remoteIp);
+    res.setHeader('X-RateLimit-Limit', managementLimiter.getMaxRequests().toString());
+    res.setHeader('X-RateLimit-Remaining', rateCheck.remaining.toString());
+    res.setHeader('X-RateLimit-Reset', Math.ceil(rateCheck.resetMs / 1000).toString());
+    if (!rateCheck.allowed) {
+      res.setHeader('Retry-After', Math.ceil(rateCheck.resetMs / 1000).toString());
+      res.status(429).json({
+        error: {
+          message: 'Management endpoint rate limit exceeded. Maximum 30 requests per minute allowed.',
+          type: 'rate_limit_error',
+          code: 'rate_limit_exceeded',
+          retryAfterSeconds: Math.ceil(rateCheck.resetMs / 1000),
+        },
+      });
+      return;
+    }
+  }
+
   const authHeader = req.headers['authorization'] || req.headers['x-admin-key'] || req.headers['x-sentinel-key'];
   const token = typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
 
@@ -286,11 +336,6 @@ function requireManagementAuth(req: Request, res: Response, next: NextFunction) 
   }
 
   // 3. Loopback dashboard request fallback (if no explicit management key configured)
-  const remoteIp = (req.socket.remoteAddress || req.ip || '').toString();
-  const isLoopback = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp.includes('127.0.0.1');
-  const referer = (req.headers['referer'] || req.headers['origin'] || '').toString();
-  const isLocalUi = isLoopback && (referer.includes('localhost:3000') || referer.includes('127.0.0.1:3000'));
-
   if (isLocalUi && !process.env.SENTINEL_MANAGEMENT_KEY) {
     return next();
   }
@@ -385,7 +430,13 @@ app.get('/api/scans', (req, res) => {
 });
 
 // Manual Security Scan (Text, Document or Image)
-app.post('/api/scans', async (req, res) => {
+app.post(
+  '/api/scans',
+  createRateLimitMiddleware(fileUploadLimiter, {
+    errorMessage: 'Upload and security scan rate limit exceeded. Maximum 15 scans per minute allowed.',
+    exemptLoopback: true,
+  }),
+  async (req, res) => {
   const reqStart = Date.now();
   const { type, content, fileName, fileBase64, mimeType, isHighImpact } = req.body;
 
@@ -695,6 +746,94 @@ app.delete('/api/keys/:id', requireManagementAuth, (req, res) => {
     return;
   }
   res.json({ success: true, keys: sentinelStore.getApiKeys() });
+});
+
+// ==========================================
+// 2.5 NVIDIA NIM CREDENTIALS CONFIGURATION (AES-256-GCM)
+// ==========================================
+
+// GET /api/config/nvidia: Return sanitized configuration status (NEVER returns raw secrets)
+app.get('/api/config/nvidia', (req, res) => {
+  res.json(credentialsStore.getNvidiaStatus());
+});
+
+// POST /api/config/nvidia: Encrypt and persist NVIDIA API Key with AES-256-GCM
+app.post('/api/config/nvidia', requireManagementAuth, (req, res) => {
+  const { apiKey, confirmOverwrite } = req.body || {};
+
+  if (!apiKey || typeof apiKey !== 'string' || apiKey.trim() === '') {
+    res.status(400).json({
+      error: {
+        message: 'apiKey is required and cannot be empty.',
+        code: 'INVALID_API_KEY',
+      },
+    });
+    return;
+  }
+
+  const result = credentialsStore.saveNvidiaApiKey(apiKey, Boolean(confirmOverwrite));
+
+  if (result.conflict) {
+    res.status(409).json({
+      error: {
+        message: result.message,
+        code: 'KEY_EXISTS_CONFIRM_REQUIRED',
+        maskedKey: result.maskedKey,
+      },
+    });
+    return;
+  }
+
+  if (!result.success) {
+    res.status(400).json({
+      error: {
+        message: result.message,
+        code: 'SAVE_FAILED',
+      },
+    });
+    return;
+  }
+
+  res.json({
+    success: true,
+    message: result.message,
+    status: credentialsStore.getNvidiaStatus(),
+  });
+});
+
+// DELETE /api/config/nvidia: Remove active NVIDIA API key from encrypted storage and memory
+app.delete('/api/config/nvidia', requireManagementAuth, (req, res) => {
+  const result = credentialsStore.removeNvidiaApiKey();
+  res.json({
+    success: true,
+    message: result.message,
+    status: credentialsStore.getNvidiaStatus(),
+  });
+});
+
+// POST /api/config/nvidia/test: Run independent live connection probes for all three NVIDIA models
+app.post('/api/config/nvidia/test', requireManagementAuth, async (req, res) => {
+  const isConfigured = credentialsStore.isNvidiaConfigured();
+
+  const [lightningRes, contentSafetyRes, safetyGuardRes] = await Promise.all([
+    providerRegistry.getAdapter('nvidia')?.testConnection('nvidia/nemotron-3.5-lightning-30b-a3b') || {
+      ok: false,
+      status: 'unconfigured',
+      message: 'NVIDIA provider adapter unavailable',
+    },
+    nemotronClassifier.testConnection('nvidia/nemotron-3.5-content-safety'),
+    nemotronClassifier.testConnection('nvidia/llama-3.1-nemotron-safety-guard-8b-v3'),
+  ]);
+
+  res.json({
+    isConfigured,
+    timestamp: new Date().toISOString(),
+    models: {
+      lightning: lightningRes,
+      contentSafety: contentSafetyRes,
+      safetyGuard8b: safetyGuardRes,
+    },
+  });
 });
 
 // ==========================================

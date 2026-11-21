@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   Terminal,
 } from 'lucide-react';
+import { NvidiaCredentialsCard } from '../NvidiaCredentialsCard.tsx';
 
 interface ClientApiKey {
   id: string;
@@ -153,9 +154,12 @@ main();`;
           <h2 className="text-lg font-bold text-white">Secure Persistent API-Key Management</h2>
         </div>
         <p className="text-xs text-gray-400">
-          Client credentials are encrypted with SHA-256 and persisted to disk. Plaintext secrets are displayed only once upon creation.
+          Manage upstream NVIDIA NIM credentials and downstream client gateway application keys.
         </p>
       </div>
+
+      {/* Upstream Provider Credentials: NVIDIA NIM (AES-256-GCM Encrypted) */}
+      <NvidiaCredentialsCard />
 
       {/* NEW KEY POPUP / ALERT BANNER */}
       {newlyCreatedSecret && (

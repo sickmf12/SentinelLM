@@ -1,3 +1,4 @@
+import { credentialsStore } from '../storage/credentialsStore.ts';
 import { LLMCompletionResponse, NormalizedLLMRequest, ProviderAdapter } from './types.ts';
 
 const DEFAULT_NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
@@ -9,7 +10,7 @@ export class NvidiaLightningAdapter implements ProviderAdapter {
   private defaultModel = DEFAULT_LIGHTNING_MODEL;
 
   private getApiKey(): string | undefined {
-    return process.env.NVIDIA_API_KEY;
+    return credentialsStore.getRawNvidiaApiKey();
   }
 
   private getBaseUrl(): string {

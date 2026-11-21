@@ -15,6 +15,7 @@ import {
   Activity,
   PlayCircle,
 } from 'lucide-react';
+import { NvidiaCredentialsCard } from '../NvidiaCredentialsCard.tsx';
 
 interface ProviderHealth {
   provider: string;
@@ -229,6 +230,9 @@ export const ProvidersView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* SECTION 0: NVIDIA ENCRYPTED API KEY MANAGEMENT & CREDENTIALS (PHASE 3) */}
+      <NvidiaCredentialsCard onStatusChange={fetchData} />
 
       {/* SECTION 1: NVIDIA AI ECOSYSTEM (SAFETY CLASSIFIERS + GENERATION MODELS) */}
       <div className="space-y-3">
