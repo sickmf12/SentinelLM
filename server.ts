@@ -228,15 +228,36 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
   res.setHeader('X-SentinelLM-Verdict', decision.recommendedAction);
   res.setHeader('X-SentinelLM-Security-Mode', decision.securityMode || 'degraded_fallback');
   res.setHeader('X-SentinelLM-Latency-Ms', gatewayLatency.toString());
+  res.setHeader('X-SentinelLM-RAG-Backend', ragResult.storageBackend || 'persistent_local_vector_store');
+  res.setHeader('X-SentinelLM-RAG-Matches', ragResult.relevantMatchesCount.toString());
+  res.setHeader('X-SentinelLM-RAG-Highest-Similarity', ragResult.highestSimilarity.toFixed(4));
 
-  // 7. Forward Allowed Request to Resolved Upstream Provider
+  // 7. Context Construction (Bounded security guidance augmentation when verified matches exist)
+  let generationMessages = payload.messages;
+  if (ragResult.status === 'success' && ragResult.relevantMatchesCount > 0) {
+    const guidanceMatches = ragResult.topMatches.filter((m) => m.label === 'guidance' || m.label === 'benign');
+    if (guidanceMatches.length > 0) {
+      const guidanceContext = guidanceMatches
+        .slice(0, 2)
+        .map((m) => `[SentinelLM Defensive Context / Source: ${m.source}]: ${m.referenceSnippet}`)
+        .join('\n\n')
+        .slice(0, 800);
+
+      generationMessages = [
+        { role: 'system', content: `[Verified Security Guidance]:\n${guidanceContext}` },
+        ...payload.messages,
+      ];
+    }
+  }
+
+  // 8. Forward Allowed Request to Resolved Upstream Provider
   try {
     const { adapter, targetModel } = providerRegistry.resolve(payload.model);
     const upstreamStart = Date.now();
 
     const completion = await adapter.generate({
       model: targetModel,
-      messages: payload.messages,
+      messages: generationMessages,
       temperature: payload.temperature,
       maxTokens: payload.max_tokens,
       tools: payload.tools,
@@ -244,7 +265,7 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
 
     const upstreamLatency = Date.now() - upstreamStart;
 
-    // 8. Inspect Outgoing LLM Response with Llama 3.1 Safety Guard 8B
+    // 9. Inspect Outgoing LLM Response with Llama 3.1 Safety Guard 8B
     const rawOutputText = completion.choices?.[0]?.message?.content || '';
     if (rawOutputText && nemotronClassifier.isConfigured(nemotronClassifier.getModel())) {
       const outputSafety = await nemotronClassifier.classifyResponse(rawOutputText);
