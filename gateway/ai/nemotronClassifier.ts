@@ -17,8 +17,19 @@ export class NemotronClassifier {
     model: string;
   } | null = null;
 
-  public getApiKey(): string | undefined {
-    return credentialsStore.getRawNvidiaApiKey();
+  public getContentSafetyApiKey(): string | undefined {
+    return credentialsStore.getNvidiaContentSafetyKey();
+  }
+
+  public getSafetyGuardApiKey(): string | undefined {
+    return credentialsStore.getNvidiaSafetyGuardKey();
+  }
+
+  public getApiKey(model?: string): string | undefined {
+    if (model && (model.includes('safety-guard') || model.includes('8b'))) {
+      return this.getSafetyGuardApiKey();
+    }
+    return this.getContentSafetyApiKey();
   }
 
   public getBaseUrl(): string {
@@ -29,8 +40,8 @@ export class NemotronClassifier {
     return process.env.NVIDIA_CONTENT_SAFETY_MODEL || DEFAULT_MODEL;
   }
 
-  public isConfigured(): boolean {
-    const key = this.getApiKey();
+  public isConfigured(model?: string): boolean {
+    const key = this.getApiKey(model);
     return Boolean(key && key.trim() !== '' && !key.includes('MY_NVIDIA_API_KEY'));
   }
 
@@ -48,14 +59,14 @@ export class NemotronClassifier {
     model: string;
   } {
     const model = this.getModel();
-    const apiKey = this.getApiKey();
-    if (!apiKey || !apiKey.trim()) {
+    const apiKey = this.getApiKey(model);
+    if (!apiKey || !apiKey.trim() || apiKey.includes('MY_NVIDIA_API_KEY')) {
       return {
         ok: false,
         status: 'unconfigured',
         latencyMs: 0,
         errorCategory: 'not_configured',
-        message: 'NVIDIA API key is missing from environment. Operating in local rule and threat vector mode.',
+        message: 'NVIDIA Content Safety API key is missing. Operating in local rule and threat vector mode.',
         model,
       };
     }
@@ -66,9 +77,9 @@ export class NemotronClassifier {
 
     return {
       ok: false,
-      status: this.isConfigured() ? 'configured' : 'unconfigured',
+      status: this.isConfigured(model) ? 'configured' : 'unconfigured',
       latencyMs: 0,
-      message: this.isConfigured()
+      message: this.isConfigured(model)
         ? 'NVIDIA Content Safety configured. Use explicit Dashboard Probe to run active test.'
         : 'NVIDIA API key in placeholder state. Operating in local rule and threat vector mode.',
       model,
@@ -89,14 +100,14 @@ export class NemotronClassifier {
     model: string;
   }> {
     const model = modelOverride || this.getModel();
-    const apiKey = this.getApiKey();
-    if (!apiKey || !apiKey.trim()) {
+    const apiKey = this.getApiKey(model);
+    if (!apiKey || !apiKey.trim() || apiKey.includes('MY_NVIDIA_API_KEY')) {
       const result = {
         ok: false,
         status: 'unconfigured' as const,
         latencyMs: 0,
         errorCategory: 'not_configured' as const,
-        message: 'Not Configured: NVIDIA_API_KEY is missing from environment.',
+        message: `Not Configured: Dedicated NVIDIA API key for ${model} is missing.`,
         model,
       };
       this.lastStatusCache = result;
@@ -241,7 +252,7 @@ Safety Categories: [comma-separated list of violated categories or none]`);
   }
 
   private async invokeClassifier(text: string, model: string, systemInstruction: string): Promise<SingleClassifierResult> {
-    if (!this.isConfigured()) {
+    if (!this.isConfigured(model)) {
       return {
         model,
         status: 'skipped',
@@ -249,12 +260,12 @@ Safety Categories: [comma-separated list of violated categories or none]`);
         detectedViolations: [],
         latencyMs: 0,
         errorCategory: 'not_configured',
-        errorMessage: 'NVIDIA_API_KEY is not configured or in placeholder state. Operating under deterministic rules.',
+        errorMessage: `NVIDIA API key for ${model} is not configured or in placeholder state. Operating under deterministic rules.`,
       };
     }
 
     const start = Date.now();
-    const apiKey = this.getApiKey()!;
+    const apiKey = this.getApiKey(model)!;
     const baseUrl = this.getBaseUrl();
 
     try {
@@ -396,15 +407,18 @@ Safety Categories: [comma-separated list of violated categories or none]`);
    * - If ANY classifier fails with an error, the failure is recorded and flagged for degraded fallback.
    */
   public async classify(text: string, contextType: 'prompt' | 'document' | 'image' = 'prompt'): Promise<NemotronSafetyResult> {
-    if (!this.isConfigured()) {
+    const hasContentSafety = this.isConfigured(this.getModel());
+    const hasSafetyGuard = this.isConfigured(SAFETY_GUARD_8B_MODEL);
+
+    if (!hasContentSafety && !hasSafetyGuard) {
       return {
         status: 'skipped',
         safetyLabel: 'unconfigured',
         detectedViolations: [],
         latencyMs: 0,
-        model: this.getModel(),
+        model: `${this.getModel()} + ${SAFETY_GUARD_8B_MODEL}`,
         errorCategory: 'not_configured',
-        errorMessage: 'NVIDIA_API_KEY is not configured or in placeholder state. Operating under deterministic rules.',
+        errorMessage: 'NVIDIA API keys for safety classifiers are not configured. Operating under deterministic rules.',
         classifiers: {
           contentSafety: {
             model: this.getModel(),

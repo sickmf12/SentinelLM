@@ -16,14 +16,32 @@ import {
   Activity,
   Server,
   Info,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 
-export interface NvidiaCredentialStatus {
+export type NvidiaModelTarget = 'lightning' | 'contentSafety' | 'safetyGuard8b' | 'shared';
+
+export interface NvidiaModelCredentialStatus {
   isConfigured: boolean;
   status: 'configured' | 'unconfigured';
   maskedKey?: string;
+  source: 'encrypted_storage' | 'environment' | 'shared_fallback' | 'none';
+  updatedAt?: string;
+}
+
+export interface NvidiaCredentialStatus {
+  isConfigured: boolean;
+  status: 'configured' | 'partially_configured' | 'unconfigured';
+  maskedKey?: string;
   updatedAt?: string;
   source: 'encrypted_storage' | 'environment' | 'none';
+  models: {
+    lightning: NvidiaModelCredentialStatus;
+    contentSafety: NvidiaModelCredentialStatus;
+    safetyGuard8b: NvidiaModelCredentialStatus;
+  };
+  shared?: NvidiaModelCredentialStatus;
 }
 
 export interface ModelProbeResult {
@@ -47,24 +65,50 @@ export interface NvidiaTripleTestResult {
 
 export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = ({ onStatusChange }) => {
   const [statusData, setStatusData] = useState<NvidiaCredentialStatus | null>(null);
-  const [inputKey, setInputKey] = useState<string>('');
-  const [showInputKey, setShowInputKey] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
-  const [saving, setSaving] = useState<boolean>(false);
+  const [savingTarget, setSavingTarget] = useState<string | null>(null);
   const [testingAll, setTestingAll] = useState<boolean>(false);
   const [testingModelKey, setTestingModelKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [showOverwriteConfirm, setShowOverwriteConfirm] = useState<boolean>(false);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState<boolean>(false);
+  const [showSharedDrawer, setShowSharedDrawer] = useState<boolean>(false);
   const [testResults, setTestResults] = useState<NvidiaTripleTestResult | null>(null);
+
+  // Per-target input state
+  const [inputKeys, setInputKeys] = useState<{ [key in NvidiaModelTarget]: string }>({
+    lightning: '',
+    contentSafety: '',
+    safetyGuard8b: '',
+    shared: '',
+  });
+
+  const [showInputKeys, setShowInputKeys] = useState<{ [key in NvidiaModelTarget]: boolean }>({
+    lightning: false,
+    contentSafety: false,
+    safetyGuard8b: false,
+    shared: false,
+  });
+
+  const [overwriteConfirmTargets, setOverwriteConfirmTargets] = useState<{ [key in NvidiaModelTarget]: boolean }>({
+    lightning: false,
+    contentSafety: false,
+    safetyGuard8b: false,
+    shared: false,
+  });
+
+  const [deleteConfirmTargets, setDeleteConfirmTargets] = useState<{ [key in NvidiaModelTarget]: boolean }>({
+    lightning: false,
+    contentSafety: false,
+    safetyGuard8b: false,
+    shared: false,
+  });
 
   const fetchStatus = async () => {
     setLoading(true);
     try {
       const res = await fetch('/api/config/nvidia');
       if (res.ok) {
-        const data = await res.json();
+        const data: NvidiaCredentialStatus = await res.json();
         setStatusData(data);
       }
     } catch (err) {
@@ -78,13 +122,14 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
     fetchStatus();
   }, []);
 
-  const handleSaveKey = async (confirmOverwrite = false) => {
-    if (!inputKey || !inputKey.trim()) {
-      setErrorMsg('Please enter an NVIDIA API Key (e.g. nvapi-...).');
+  const handleSaveModelKey = async (target: NvidiaModelTarget, confirmOverwrite = false) => {
+    const rawInput = inputKeys[target];
+    if (!rawInput || !rawInput.trim()) {
+      setErrorMsg(`Please enter an NVIDIA API Key for ${target} (e.g. nvapi-...).`);
       return;
     }
 
-    setSaving(true);
+    setSavingTarget(target);
     setErrorMsg(null);
     setSuccessMsg(null);
 
@@ -93,7 +138,8 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          apiKey: inputKey.trim(),
+          modelTarget: target,
+          apiKey: rawInput.trim(),
           confirmOverwrite,
         }),
       });
@@ -101,51 +147,50 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
       const data = await res.json();
 
       if (res.status === 409) {
-        setShowOverwriteConfirm(true);
-        setErrorMsg('An active NVIDIA API key is already configured. Please confirm overwrite.');
+        setOverwriteConfirmTargets((prev) => ({ ...prev, [target]: true }));
+        setErrorMsg(`An existing key is already configured for ${target}. Please confirm overwrite.`);
         return;
       }
 
       if (!res.ok) {
-        setErrorMsg(data.error?.message || 'Failed to save NVIDIA API Key.');
+        setErrorMsg(data.error?.message || `Failed to save key for ${target}.`);
         return;
       }
 
-      setSuccessMsg('NVIDIA API Key securely encrypted with AES-256-GCM and persisted.');
-      setInputKey('');
-      setShowInputKey(false);
-      setShowOverwriteConfirm(false);
+      setSuccessMsg(`NVIDIA API Key for ${target} securely encrypted with AES-256-GCM and persisted.`);
+      setInputKeys((prev) => ({ ...prev, [target]: '' }));
+      setShowInputKeys((prev) => ({ ...prev, [target]: false }));
+      setOverwriteConfirmTargets((prev) => ({ ...prev, [target]: false }));
       await fetchStatus();
       if (onStatusChange) onStatusChange();
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
-      setSaving(false);
+      setSavingTarget(null);
     }
   };
 
-  const handleRemoveKey = async () => {
-    setSaving(true);
+  const handleRemoveModelKey = async (target: NvidiaModelTarget) => {
+    setSavingTarget(target);
     setErrorMsg(null);
     setSuccessMsg(null);
 
     try {
-      const res = await fetch('/api/config/nvidia', { method: 'DELETE' });
+      const res = await fetch(`/api/config/nvidia?modelTarget=${target}`, { method: 'DELETE' });
       const data = await res.json();
       if (res.ok) {
-        setSuccessMsg('NVIDIA API Key removed. Classifiers will run in degraded rule-based mode.');
-        setShowDeleteConfirm(false);
-        setInputKey('');
-        setTestResults(null);
+        setSuccessMsg(`NVIDIA API Key for ${target} removed successfully.`);
+        setDeleteConfirmTargets((prev) => ({ ...prev, [target]: false }));
+        setInputKeys((prev) => ({ ...prev, [target]: '' }));
         await fetchStatus();
         if (onStatusChange) onStatusChange();
       } else {
-        setErrorMsg(data.error?.message || 'Failed to remove key.');
+        setErrorMsg(data.error?.message || `Failed to remove key for ${target}.`);
       }
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
-      setSaving(false);
+      setSavingTarget(null);
     }
   };
 
@@ -156,6 +201,7 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
       const res = await fetch('/api/config/nvidia/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ modelTarget: 'all' }),
       });
       if (res.ok) {
         const data: NvidiaTripleTestResult = await res.json();
@@ -171,34 +217,29 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
     }
   };
 
-  const handleTestSingleModel = async (modelType: 'lightning' | 'contentSafety' | 'safetyGuard8b') => {
-    setTestingModelKey(modelType);
+  const handleTestSingleModel = async (target: 'lightning' | 'contentSafety' | 'safetyGuard8b') => {
+    setTestingModelKey(target);
     setErrorMsg(null);
     try {
-      let body = {};
-      if (modelType === 'lightning') {
-        body = { providerId: 'nvidia', model: 'nvidia/nemotron-3.5-lightning-30b-a3b' };
-      } else if (modelType === 'contentSafety') {
-        body = { providerId: 'nvidia_classifier', model: 'nvidia/nemotron-3.5-content-safety' };
-      } else {
-        body = { providerId: 'llama_guard', model: 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3' };
-      }
-
-      const res = await fetch('/api/providers/test', {
+      const res = await fetch('/api/config/nvidia/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ modelTarget: target }),
       });
 
-      const singleRes: ModelProbeResult = await res.json();
-      setTestResults((prev) => ({
-        isConfigured: statusData?.isConfigured ?? false,
-        timestamp: new Date().toISOString(),
-        models: {
-          ...(prev?.models || {}),
-          [modelType]: singleRes,
-        },
-      }));
+      const singleResData = await res.json();
+      const probe: ModelProbeResult | undefined = singleResData.models?.[target];
+
+      if (probe) {
+        setTestResults((prev) => ({
+          isConfigured: statusData?.isConfigured ?? false,
+          timestamp: new Date().toISOString(),
+          models: {
+            ...(prev?.models || {}),
+            [target]: probe,
+          },
+        }));
+      }
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -233,9 +274,78 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
     );
   };
 
+  const renderSourceBadge = (source?: string) => {
+    if (source === 'encrypted_storage') {
+      return (
+        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800/80 flex items-center space-x-1">
+          <ShieldCheck className="w-2.5 h-2.5" />
+          <span>Dedicated Key (AES-256-GCM)</span>
+        </span>
+      );
+    }
+    if (source === 'shared_fallback') {
+      return (
+        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-800/80 flex items-center space-x-1">
+          <Lock className="w-2.5 h-2.5" />
+          <span>Shared Key Fallback</span>
+        </span>
+      );
+    }
+    if (source === 'environment') {
+      return (
+        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-purple-950 text-purple-300 border border-purple-800/80">
+          Environment Var
+        </span>
+      );
+    }
+    return (
+      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-gray-800 text-gray-400 border border-gray-700">
+        Unconfigured
+      </span>
+    );
+  };
+
+  const modelsList: Array<{
+    target: 'lightning' | 'contentSafety' | 'safetyGuard8b';
+    title: string;
+    modelId: string;
+    roleBadge: string;
+    badgeColor: string;
+    icon: React.ReactNode;
+    description: string;
+  }> = [
+    {
+      target: 'lightning',
+      title: 'Nemotron 3.5 Lightning 30B',
+      modelId: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+      roleBadge: 'Primary Generation',
+      badgeColor: 'text-cyan-400 bg-cyan-950/60 border-cyan-800/60',
+      icon: <Zap className="w-3.5 h-3.5 text-cyan-400" />,
+      description: 'Primary generation model for ultra-low latency completions via nvidia-chat.',
+    },
+    {
+      target: 'contentSafety',
+      title: 'Nemotron 3.5 Content Safety',
+      modelId: 'nvidia/nemotron-3.5-content-safety',
+      roleBadge: 'Safety Classifier',
+      badgeColor: 'text-[#76B900] bg-[#76B900]/10 border-[#76B900]/30',
+      icon: <Activity className="w-3.5 h-3.5 text-[#76B900]" />,
+      description: 'Dedicated safety classifier inspecting prompts against jailbreaks and prompt injections.',
+    },
+    {
+      target: 'safetyGuard8b',
+      title: 'Llama 3.1 Nemotron Safety Guard 8B',
+      modelId: 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3',
+      roleBadge: 'Safety Guard 8B',
+      badgeColor: 'text-emerald-400 bg-emerald-950/60 border-emerald-800/60',
+      icon: <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />,
+      description: 'Secondary safety guard providing multi-tiered guardrail checks in parallel.',
+    },
+  ];
+
   return (
     <div className="rounded-xl bg-[#111928] border border-gray-800 overflow-hidden shadow-lg">
-      {/* Header Bar */}
+      {/* Top Header Bar */}
       <div className="px-5 py-4 border-b border-gray-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#0E1524]">
         <div className="flex items-center space-x-3">
           <div className="p-2 rounded-lg bg-[#76B900]/10 border border-[#76B900]/30 text-[#76B900]">
@@ -243,30 +353,45 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
           </div>
           <div>
             <div className="flex items-center space-x-2">
-              <h3 className="text-sm font-bold text-white">NVIDIA NIM Credentials & Encrypted Key Storage</h3>
+              <h3 className="text-sm font-bold text-white">Three-Key NVIDIA NIM Credential Management</h3>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-800 flex items-center space-x-1">
                 <Lock className="w-2.5 h-2.5" />
-                <span>AES-256-GCM</span>
+                <span>AES-256-GCM Encrypted</span>
               </span>
             </div>
             <p className="text-xs text-gray-400 mt-0.5">
-              Securely stored on the backend; persists across server restarts. Powers Nemotron 3.5 Lightning and both safety classifiers.
+              Securely configure independent API keys for each model. Modifying one key never mutates the other two.
             </p>
           </div>
         </div>
 
         <div className="flex items-center space-x-2">
-          {statusData?.isConfigured ? (
+          {statusData?.status === 'configured' ? (
             <span className="text-xs px-2.5 py-1 rounded-full font-mono bg-emerald-950 text-emerald-300 border border-emerald-800 flex items-center space-x-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-              <span>Key Configured</span>
+              <span>All 3 Configured</span>
+            </span>
+          ) : statusData?.status === 'partially_configured' ? (
+            <span className="text-xs px-2.5 py-1 rounded-full font-mono bg-blue-950 text-blue-300 border border-blue-800 flex items-center space-x-1.5">
+              <span className="w-2 h-2 rounded-full bg-blue-400"></span>
+              <span>Partially Configured</span>
             </span>
           ) : (
             <span className="text-xs px-2.5 py-1 rounded-full font-mono bg-amber-950/70 text-amber-300 border border-amber-800/80 flex items-center space-x-1.5">
               <AlertTriangle className="w-3 h-3 text-amber-400" />
-              <span>Not Configured</span>
+              <span>Unconfigured</span>
             </span>
           )}
+
+          <button
+            onClick={handleRunAllProbes}
+            disabled={testingAll || loading}
+            className="flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-[#76B900] hover:bg-[#68a400] text-black font-bold text-xs transition"
+          >
+            <PlayCircle className={`w-3.5 h-3.5 ${testingAll ? 'animate-spin' : ''}`} />
+            <span>{testingAll ? 'Testing All 3...' : 'Test All 3 Models'}</span>
+          </button>
+
           <button
             onClick={fetchStatus}
             disabled={loading}
@@ -293,277 +418,257 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
           </div>
         )}
 
-        {/* Current Key Status Display */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3.5 rounded-lg bg-black/40 border border-gray-800/80 text-xs">
-          <div>
-            <span className="text-gray-400 block text-[11px] mb-1">Active Masked Key</span>
-            <span className="font-mono text-white font-semibold">
-              {statusData?.maskedKey || 'No active key saved'}
-            </span>
-          </div>
-          <div>
-            <span className="text-gray-400 block text-[11px] mb-1">Storage Security</span>
-            <span className="text-emerald-400 font-mono flex items-center space-x-1">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>
-                {statusData?.source === 'encrypted_storage'
-                  ? 'AES-256-GCM (database/provider_credentials.json)'
-                  : statusData?.source === 'environment'
-                  ? 'Environment Variable (NVIDIA_API_KEY)'
-                  : 'Unconfigured'}
-              </span>
-            </span>
-          </div>
-          <div>
-            <span className="text-gray-400 block text-[11px] mb-1">Last Updated</span>
-            <span className="text-gray-300 font-mono">
-              {statusData?.updatedAt ? new Date(statusData.updatedAt).toLocaleString() : 'N/A'}
-            </span>
-          </div>
+        {/* THREE SEPARATE CREDENTIAL SECTIONS */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {modelsList.map((m) => {
+            const modelStatus = statusData?.models?.[m.target];
+            const probeResult = testResults?.models?.[m.target];
+            const isSaving = savingTarget === m.target;
+            const isTesting = testingModelKey === m.target || testingAll;
+            const showOverwrite = overwriteConfirmTargets[m.target];
+            const showDelete = deleteConfirmTargets[m.target];
+            const inputVal = inputKeys[m.target];
+            const showInput = showInputKeys[m.target];
+
+            return (
+              <div
+                key={m.target}
+                className="rounded-xl p-4 bg-[#0B101B] border border-gray-800 flex flex-col justify-between space-y-4"
+              >
+                {/* Header of Model Card */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${m.badgeColor}`}>
+                      {m.roleBadge}
+                    </span>
+                    {renderProbeBadge(probeResult)}
+                  </div>
+
+                  <div>
+                    <h4 className="text-sm font-bold text-white flex items-center space-x-1.5">
+                      {m.icon}
+                      <span>{m.title}</span>
+                    </h4>
+                    <p className="text-[11px] text-gray-400 mt-1">{m.description}</p>
+                    <div className="mt-1 text-[10px] font-mono text-gray-400 bg-black/40 p-1.5 rounded border border-gray-800 truncate">
+                      {m.modelId}
+                    </div>
+                  </div>
+
+                  {/* Active Key Status & Source */}
+                  <div className="p-2.5 rounded-lg bg-black/30 border border-gray-800 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-gray-400 text-[11px]">Active Key:</span>
+                      <span className="font-mono text-white font-semibold">
+                        {modelStatus?.maskedKey || 'Not configured'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-gray-400 text-[10px]">Credential Source:</span>
+                      {renderSourceBadge(modelStatus?.source)}
+                    </div>
+                  </div>
+
+                  {/* Input field to Enter or Update This Model's Dedicated Key */}
+                  <div className="space-y-1.5 pt-1">
+                    <label className="block text-[11px] font-semibold text-gray-300">
+                      {modelStatus?.isConfigured ? `Update ${m.title} Key` : `Enter ${m.title} Key`}
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showInput ? 'text' : 'password'}
+                        placeholder="nvapi-..."
+                        value={inputVal}
+                        onChange={(e) =>
+                          setInputKeys((prev) => ({ ...prev, [m.target]: e.target.value }))
+                        }
+                        className="w-full px-2.5 py-1.5 bg-[#111928] border border-gray-700 rounded-lg text-xs font-mono text-white placeholder-gray-500 focus:outline-none focus:border-[#76B900] pr-8"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShowInputKeys((prev) => ({ ...prev, [m.target]: !prev[m.target] }))
+                        }
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white"
+                      >
+                        {showInput ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center space-x-1.5 pt-1">
+                      <button
+                        onClick={() => handleSaveModelKey(m.target, false)}
+                        disabled={isSaving || !inputVal.trim()}
+                        className="flex-1 py-1.5 rounded-lg bg-[#76B900] hover:bg-[#68a400] text-black font-bold text-xs transition flex items-center justify-center space-x-1 disabled:opacity-50"
+                      >
+                        <Lock className="w-3 h-3" />
+                        <span>{isSaving ? 'Encrypting...' : modelStatus?.isConfigured ? 'Update' : 'Save Key'}</span>
+                      </button>
+
+                      {modelStatus?.isConfigured && (
+                        <button
+                          onClick={() =>
+                            setDeleteConfirmTargets((prev) => ({ ...prev, [m.target]: true }))
+                          }
+                          disabled={isSaving}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 border border-rose-800 text-rose-300 text-xs transition"
+                          title="Remove this key"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Overwrite Confirmation */}
+                  {showOverwrite && (
+                    <div className="p-2.5 rounded-lg bg-amber-950/50 border border-amber-800 text-[11px] space-y-1.5">
+                      <div className="flex items-center space-x-1.5 text-amber-300 font-bold">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+                        <span>Confirm Overwrite for {m.title}</span>
+                      </div>
+                      <p className="text-gray-300">
+                        Replace active key (<code className="font-mono text-amber-300">{modelStatus?.maskedKey}</code>)?
+                      </p>
+                      <div className="flex items-center space-x-2 pt-1">
+                        <button
+                          onClick={() => handleSaveModelKey(m.target, true)}
+                          disabled={isSaving}
+                          className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-black font-bold text-xs"
+                        >
+                          Confirm & Overwrite
+                        </button>
+                        <button
+                          onClick={() =>
+                            setOverwriteConfirmTargets((prev) => ({ ...prev, [m.target]: false }))
+                          }
+                          className="px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Delete Confirmation */}
+                  {showDelete && (
+                    <div className="p-2.5 rounded-lg bg-rose-950/50 border border-rose-800 text-[11px] space-y-1.5">
+                      <div className="flex items-center space-x-1.5 text-rose-300 font-bold">
+                        <AlertTriangle className="w-3.5 h-3.5 text-rose-400 flex-shrink-0" />
+                        <span>Remove Key for {m.title}?</span>
+                      </div>
+                      <p className="text-gray-300">
+                        This model will revert to shared key fallback or degraded offline mode.
+                      </p>
+                      <div className="flex items-center space-x-2 pt-1">
+                        <button
+                          onClick={() => handleRemoveModelKey(m.target)}
+                          disabled={isSaving}
+                          className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs"
+                        >
+                          Yes, Remove Key
+                        </button>
+                        <button
+                          onClick={() =>
+                            setDeleteConfirmTargets((prev) => ({ ...prev, [m.target]: false }))
+                          }
+                          className="px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Probe / Connection Test for this Model */}
+                <div className="pt-2 border-t border-gray-800/80 space-y-2">
+                  {probeResult && (
+                    <div
+                      className={`p-2 rounded text-[10px] font-mono ${
+                        probeResult.ok
+                          ? 'bg-emerald-950/40 text-emerald-300 border border-emerald-800/60'
+                          : 'bg-rose-950/40 text-rose-300 border border-rose-900/60'
+                      }`}
+                    >
+                      <div>Status: {probeResult.httpStatus ? `HTTP ${probeResult.httpStatus}` : 'N/A'} ({probeResult.latencyMs}ms)</div>
+                      <div className="truncate mt-0.5">{probeResult.message}</div>
+                    </div>
+                  )}
+
+                  <button
+                    onClick={() => handleTestSingleModel(m.target)}
+                    disabled={isTesting}
+                    className="w-full py-1.5 rounded bg-gray-800/80 hover:bg-gray-700 text-gray-200 text-xs transition flex items-center justify-center space-x-1"
+                  >
+                    <PlayCircle className="w-3 h-3 text-[#76B900]" />
+                    <span>{isTesting ? 'Testing Probe...' : `Test ${m.title}`}</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
 
-        {/* Enter or Update Key Input Field */}
-        <div className="space-y-2">
-          <label className="block text-xs font-semibold text-gray-300">
-            {statusData?.isConfigured ? 'Update NVIDIA API Key' : 'Enter NVIDIA API Key'}
-          </label>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <div className="relative flex-1">
-              <input
-                type={showInputKey ? 'text' : 'password'}
-                placeholder="nvapi-..."
-                value={inputKey}
-                onChange={(e) => setInputKey(e.target.value)}
-                className="w-full px-3 py-2 bg-[#0B101B] border border-gray-700 rounded-lg text-xs font-mono text-white placeholder-gray-500 focus:outline-none focus:border-[#76B900] pr-10"
-              />
-              <button
-                type="button"
-                onClick={() => setShowInputKey(!showInputKey)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white"
-              >
-                {showInputKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
+        {/* OPTIONAL SHARED KEY FALLBACK DRAWER */}
+        <div className="rounded-lg bg-black/20 border border-gray-800/80 overflow-hidden text-xs">
+          <button
+            onClick={() => setShowSharedDrawer(!showSharedDrawer)}
+            className="w-full px-4 py-2.5 flex items-center justify-between text-gray-400 hover:text-white transition"
+          >
+            <div className="flex items-center space-x-2">
+              <Server className="w-4 h-4 text-blue-400" />
+              <span className="font-semibold text-gray-300">Shared Fallback Key (Legacy / Multi-Model Global)</span>
+              {statusData?.shared?.isConfigured && (
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-800">
+                  Active ({statusData.shared.maskedKey})
+                </span>
+              )}
             </div>
+            {showSharedDrawer ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+          </button>
 
-            <button
-              onClick={() => handleSaveKey(false)}
-              disabled={saving || !inputKey.trim()}
-              className="px-4 py-2 rounded-lg bg-[#76B900] hover:bg-[#68a400] text-black font-bold text-xs transition flex items-center justify-center space-x-1.5 disabled:opacity-50"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>{saving ? 'Encrypting & Saving...' : statusData?.isConfigured ? 'Update Key' : 'Save Encrypted Key'}</span>
-            </button>
-
-            {statusData?.isConfigured && (
-              <button
-                onClick={() => setShowDeleteConfirm(true)}
-                disabled={saving}
-                className="px-3 py-2 rounded-lg bg-rose-950/60 hover:bg-rose-900/80 border border-rose-800 text-rose-300 text-xs transition flex items-center justify-center space-x-1"
-                title="Remove Key"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Remove</span>
-              </button>
-            )}
-          </div>
-          <p className="text-[11px] text-gray-400 flex items-center space-x-1">
-            <Info className="w-3 h-3 text-cyan-400 flex-shrink-0" />
-            <span>
-              The raw API key is never stored in browser memory or localStorage. It is strictly encrypted on the backend with an isolated master key.
-            </span>
-          </p>
-        </div>
-
-        {/* Overwrite Confirmation Warning Modal/Banner */}
-        {showOverwriteConfirm && (
-          <div className="p-3.5 rounded-lg bg-amber-950/40 border border-amber-800 text-xs space-y-2">
-            <div className="flex items-center space-x-2 text-amber-300 font-bold">
-              <AlertTriangle className="w-4 h-4 text-amber-400" />
-              <span>Confirmation Required: Replace Existing Key?</span>
-            </div>
-            <p className="text-gray-300 text-[11px]">
-              A valid NVIDIA API key (<code className="font-mono text-amber-300">{statusData?.maskedKey}</code>) is currently active.
-              Replacing it will update the credentials used by all three NVIDIA NIM models immediately.
-            </p>
-            <div className="flex items-center space-x-2 pt-1">
-              <button
-                onClick={() => handleSaveKey(true)}
-                disabled={saving}
-                className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-500 text-black font-bold text-xs transition"
-              >
-                Confirm & Overwrite Key
-              </button>
-              <button
-                onClick={() => setShowOverwriteConfirm(false)}
-                className="px-3 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs transition"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Delete Confirmation Warning Modal/Banner */}
-        {showDeleteConfirm && (
-          <div className="p-3.5 rounded-lg bg-rose-950/40 border border-rose-800 text-xs space-y-2">
-            <div className="flex items-center space-x-2 text-rose-300 font-bold">
-              <AlertTriangle className="w-4 h-4 text-rose-400" />
-              <span>Confirm Key Removal</span>
-            </div>
-            <p className="text-gray-300 text-[11px]">
-              Are you sure you want to remove the configured NVIDIA API key? Nemotron 3.5 Lightning and the dual safety classifiers will immediately switch to degraded offline rule-based evaluation.
-            </p>
-            <div className="flex items-center space-x-2 pt-1">
-              <button
-                onClick={handleRemoveKey}
-                disabled={saving}
-                className="px-3 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition"
-              >
-                Yes, Remove Key
-              </button>
-              <button
-                onClick={() => setShowDeleteConfirm(false)}
-                className="px-3 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs transition"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* THREE NVIDIA NIM MODELS CONNECTION PROBES */}
-        <div className="pt-2 border-t border-gray-800 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <h4 className="text-xs font-bold text-white uppercase tracking-wider flex items-center space-x-1.5">
-                <Cpu className="w-3.5 h-3.5 text-[#76B900]" />
-                <span>Three NVIDIA NIM Models Connection Verification</span>
-              </h4>
+          {showSharedDrawer && (
+            <div className="p-4 border-t border-gray-800/80 bg-black/40 space-y-3">
               <p className="text-[11px] text-gray-400">
-                Independent live probes verifying actual HTTP response, latency, and status for each model.
+                If you configure a shared key, any model without its own dedicated key will automatically fall back to this credential.
               </p>
-            </div>
-
-            <button
-              onClick={handleRunAllProbes}
-              disabled={testingAll || saving}
-              className="flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition"
-            >
-              <PlayCircle className={`w-3.5 h-3.5 ${testingAll ? 'animate-spin' : ''}`} />
-              <span>{testingAll ? 'Probing All 3...' : 'Test All 3 Models'}</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {/* 1. Nemotron 3.5 Lightning 30B */}
-            <div className="p-3.5 rounded-lg bg-[#0B101B] border border-gray-800 flex flex-col justify-between space-y-2.5">
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-[10px] font-mono text-cyan-400 bg-cyan-950/60 px-1.5 py-0.5 rounded border border-cyan-800/60">
-                    Primary Generation
-                  </span>
-                  {renderProbeBadge(testResults?.models?.lightning)}
-                </div>
-                <div className="font-bold text-xs text-white">Nemotron 3.5 Lightning 30B</div>
-                <div className="text-[10px] text-gray-400 font-mono truncate mt-0.5">
-                  nvidia/nemotron-3.5-lightning-30b-a3b
-                </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type={showInputKeys.shared ? 'text' : 'password'}
+                  placeholder="Enter shared nvapi-... key"
+                  value={inputKeys.shared}
+                  onChange={(e) => setInputKeys((prev) => ({ ...prev, shared: e.target.value }))}
+                  className="flex-1 px-3 py-1.5 bg-[#0B101B] border border-gray-700 rounded-lg text-xs font-mono text-white placeholder-gray-500 focus:outline-none focus:border-[#76B900]"
+                />
+                <button
+                  onClick={() => handleSaveModelKey('shared', false)}
+                  disabled={savingTarget === 'shared' || !inputKeys.shared.trim()}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs"
+                >
+                  Save Shared Fallback
+                </button>
+                {statusData?.shared?.isConfigured && (
+                  <button
+                    onClick={() => handleRemoveModelKey('shared')}
+                    disabled={savingTarget === 'shared'}
+                    className="px-3 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 border border-rose-800 text-rose-300 text-xs"
+                  >
+                    Remove Shared
+                  </button>
+                )}
               </div>
-
-              {testResults?.models?.lightning && (
-                <div className={`p-2 rounded text-[10px] font-mono ${
-                  testResults.models.lightning.ok
-                    ? 'bg-emerald-950/40 text-emerald-300 border border-emerald-800/60'
-                    : 'bg-rose-950/40 text-rose-300 border border-rose-900/60'
-                }`}>
-                  <div>Status: {testResults.models.lightning.httpStatus ? `HTTP ${testResults.models.lightning.httpStatus}` : 'N/A'}</div>
-                  <div className="truncate mt-0.5">{testResults.models.lightning.message}</div>
-                </div>
-              )}
-
-              <button
-                onClick={() => handleTestSingleModel('lightning')}
-                disabled={testingModelKey === 'lightning' || testingAll}
-                className="w-full py-1.5 rounded bg-gray-800/80 hover:bg-gray-700 text-gray-200 text-xs transition flex items-center justify-center space-x-1"
-              >
-                <Zap className="w-3 h-3 text-cyan-400" />
-                <span>{testingModelKey === 'lightning' ? 'Probing...' : 'Test Lightning NIM'}</span>
-              </button>
             </div>
-
-            {/* 2. Nemotron 3.5 Content Safety */}
-            <div className="p-3.5 rounded-lg bg-[#0B101B] border border-gray-800 flex flex-col justify-between space-y-2.5">
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-[10px] font-mono text-[#76B900] bg-[#76B900]/10 px-1.5 py-0.5 rounded border border-[#76B900]/30">
-                    Safety Classifier
-                  </span>
-                  {renderProbeBadge(testResults?.models?.contentSafety)}
-                </div>
-                <div className="font-bold text-xs text-white">Nemotron 3.5 Content Safety</div>
-                <div className="text-[10px] text-gray-400 font-mono truncate mt-0.5">
-                  nvidia/nemotron-3.5-content-safety
-                </div>
-              </div>
-
-              {testResults?.models?.contentSafety && (
-                <div className={`p-2 rounded text-[10px] font-mono ${
-                  testResults.models.contentSafety.ok
-                    ? 'bg-emerald-950/40 text-emerald-300 border border-emerald-800/60'
-                    : 'bg-rose-950/40 text-rose-300 border border-rose-900/60'
-                }`}>
-                  <div>Status: {testResults.models.contentSafety.httpStatus ? `HTTP ${testResults.models.contentSafety.httpStatus}` : 'N/A'}</div>
-                  <div className="truncate mt-0.5">{testResults.models.contentSafety.message}</div>
-                </div>
-              )}
-
-              <button
-                onClick={() => handleTestSingleModel('contentSafety')}
-                disabled={testingModelKey === 'contentSafety' || testingAll}
-                className="w-full py-1.5 rounded bg-gray-800/80 hover:bg-gray-700 text-gray-200 text-xs transition flex items-center justify-center space-x-1"
-              >
-                <Activity className="w-3 h-3 text-[#76B900]" />
-                <span>{testingModelKey === 'contentSafety' ? 'Probing...' : 'Test Content Safety'}</span>
-              </button>
-            </div>
-
-            {/* 3. Llama 3.1 Nemotron Safety Guard 8B v3 */}
-            <div className="p-3.5 rounded-lg bg-[#0B101B] border border-gray-800 flex flex-col justify-between space-y-2.5">
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-[10px] font-mono text-emerald-400 bg-emerald-950/60 px-1.5 py-0.5 rounded border border-emerald-800/60">
-                    Safety Guard 8B
-                  </span>
-                  {renderProbeBadge(testResults?.models?.safetyGuard8b)}
-                </div>
-                <div className="font-bold text-xs text-white">Llama 3.1 Safety Guard 8B</div>
-                <div className="text-[10px] text-gray-400 font-mono truncate mt-0.5">
-                  nvidia/llama-3.1-nemotron-safety-guard-8b-v3
-                </div>
-              </div>
-
-              {testResults?.models?.safetyGuard8b && (
-                <div className={`p-2 rounded text-[10px] font-mono ${
-                  testResults.models.safetyGuard8b.ok
-                    ? 'bg-emerald-950/40 text-emerald-300 border border-emerald-800/60'
-                    : 'bg-rose-950/40 text-rose-300 border border-rose-900/60'
-                }`}>
-                  <div>Status: {testResults.models.safetyGuard8b.httpStatus ? `HTTP ${testResults.models.safetyGuard8b.httpStatus}` : 'N/A'}</div>
-                  <div className="truncate mt-0.5">{testResults.models.safetyGuard8b.message}</div>
-                </div>
-              )}
-
-              <button
-                onClick={() => handleTestSingleModel('safetyGuard8b')}
-                disabled={testingModelKey === 'safetyGuard8b' || testingAll}
-                className="w-full py-1.5 rounded bg-gray-800/80 hover:bg-gray-700 text-gray-200 text-xs transition flex items-center justify-center space-x-1"
-              >
-                <ShieldCheck className="w-3 h-3 text-emerald-400" />
-                <span>{testingModelKey === 'safetyGuard8b' ? 'Probing...' : 'Test Safety Guard'}</span>
-              </button>
-            </div>
-          </div>
+          )}
         </div>
+
+        {/* Security Notice */}
+        <p className="text-[11px] text-gray-400 flex items-center space-x-1.5">
+          <Info className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
+          <span>
+            API keys are strictly encrypted on the server with AES-256-GCM. The frontend never stores keys in localStorage or sessionStorage and only displays masked prefixes/suffixes.
+          </span>
+        </p>
       </div>
     </div>
   );

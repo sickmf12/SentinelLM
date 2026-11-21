@@ -25,17 +25,36 @@ export interface EncryptedStoreEnvelope {
   updatedAt: string;
 }
 
+export type NvidiaModelTarget = 'lightning' | 'contentSafety' | 'safetyGuard8b' | 'shared';
+
 export interface ProviderCredentialsData {
-  nvidiaApiKey?: string;
+  nvidiaApiKey?: string; // Legacy / shared fallback key
+  nvidiaLightningKey?: string; // Dedicated for Nemotron 3.5 Lightning 30B
+  nvidiaContentSafetyKey?: string; // Dedicated for Nemotron 3.5 Content Safety
+  nvidiaSafetyGuardKey?: string; // Dedicated for Llama 3.1 Nemotron Safety Guard 8B v3
   updatedAt: string;
+}
+
+export interface NvidiaModelCredentialStatus {
+  isConfigured: boolean;
+  status: 'configured' | 'unconfigured';
+  maskedKey?: string;
+  source: 'encrypted_storage' | 'environment' | 'shared_fallback' | 'none';
+  updatedAt?: string;
 }
 
 export interface NvidiaCredentialStatus {
   isConfigured: boolean;
-  status: 'configured' | 'unconfigured';
+  status: 'configured' | 'partially_configured' | 'unconfigured';
   maskedKey?: string;
   updatedAt?: string;
   source: 'encrypted_storage' | 'environment' | 'none';
+  models: {
+    lightning: NvidiaModelCredentialStatus;
+    contentSafety: NvidiaModelCredentialStatus;
+    safetyGuard8b: NvidiaModelCredentialStatus;
+  };
+  shared?: NvidiaModelCredentialStatus;
 }
 
 /**
@@ -205,12 +224,9 @@ export class CredentialsStore {
   }
 
   /**
-   * Retrieves the current raw NVIDIA API key server-side.
-   * Priority:
-   * 1. Encrypted persistent storage
-   * 2. Process environment variable (fallback)
+   * Retrieves the raw shared NVIDIA API key (legacy or common fallback).
    */
-  public getRawNvidiaApiKey(): string | undefined {
+  public getRawNvidiaSharedKey(): string | undefined {
     if (this.inMemoryCredentials.nvidiaApiKey && this.inMemoryCredentials.nvidiaApiKey.trim()) {
       return this.inMemoryCredentials.nvidiaApiKey.trim();
     }
@@ -222,86 +238,277 @@ export class CredentialsStore {
   }
 
   /**
-   * Checks whether a valid key is configured.
+   * Retrieves the raw key for NVIDIA Nemotron 3.5 Lightning 30B.
+   * Priority:
+   * 1. Dedicated encrypted storage (nvidiaLightningKey)
+   * 2. Dedicated environment variable (NVIDIA_LIGHTNING_API_KEY)
+   * 3. Shared fallback (nvidiaApiKey / NVIDIA_API_KEY)
    */
-  public isNvidiaConfigured(): boolean {
-    const raw = this.getRawNvidiaApiKey();
+  public getNvidiaLightningKey(): string | undefined {
+    if (this.inMemoryCredentials.nvidiaLightningKey && this.inMemoryCredentials.nvidiaLightningKey.trim()) {
+      return this.inMemoryCredentials.nvidiaLightningKey.trim();
+    }
+    const envKey = process.env.NVIDIA_LIGHTNING_API_KEY;
+    if (envKey && envKey.trim()) {
+      return envKey.trim();
+    }
+    return this.getRawNvidiaSharedKey();
+  }
+
+  /**
+   * Retrieves the raw key for NVIDIA Nemotron 3.5 Content Safety.
+   * Priority:
+   * 1. Dedicated encrypted storage (nvidiaContentSafetyKey)
+   * 2. Dedicated environment variable (NVIDIA_CONTENT_SAFETY_API_KEY)
+   * 3. Shared fallback (nvidiaApiKey / NVIDIA_API_KEY)
+   */
+  public getNvidiaContentSafetyKey(): string | undefined {
+    if (this.inMemoryCredentials.nvidiaContentSafetyKey && this.inMemoryCredentials.nvidiaContentSafetyKey.trim()) {
+      return this.inMemoryCredentials.nvidiaContentSafetyKey.trim();
+    }
+    const envKey = process.env.NVIDIA_CONTENT_SAFETY_API_KEY;
+    if (envKey && envKey.trim()) {
+      return envKey.trim();
+    }
+    return this.getRawNvidiaSharedKey();
+  }
+
+  /**
+   * Retrieves the raw key for NVIDIA Llama 3.1 Nemotron Safety Guard 8B v3.
+   * Priority:
+   * 1. Dedicated encrypted storage (nvidiaSafetyGuardKey)
+   * 2. Dedicated environment variable (NVIDIA_SAFETY_GUARD_API_KEY)
+   * 3. Shared fallback (nvidiaApiKey / NVIDIA_API_KEY)
+   */
+  public getNvidiaSafetyGuardKey(): string | undefined {
+    if (this.inMemoryCredentials.nvidiaSafetyGuardKey && this.inMemoryCredentials.nvidiaSafetyGuardKey.trim()) {
+      return this.inMemoryCredentials.nvidiaSafetyGuardKey.trim();
+    }
+    const envKey = process.env.NVIDIA_SAFETY_GUARD_API_KEY;
+    if (envKey && envKey.trim()) {
+      return envKey.trim();
+    }
+    return this.getRawNvidiaSharedKey();
+  }
+
+  /**
+   * Universal key getter with optional model target, preserving 100% backwards compatibility.
+   */
+  public getRawNvidiaApiKey(target?: NvidiaModelTarget): string | undefined {
+    if (target === 'lightning') return this.getNvidiaLightningKey();
+    if (target === 'contentSafety') return this.getNvidiaContentSafetyKey();
+    if (target === 'safetyGuard8b') return this.getNvidiaSafetyGuardKey();
+    return (
+      this.getRawNvidiaSharedKey() ||
+      this.getNvidiaLightningKey() ||
+      this.getNvidiaContentSafetyKey() ||
+      this.getNvidiaSafetyGuardKey()
+    );
+  }
+
+  /**
+   * Checks whether a valid key is configured for a specific model target.
+   */
+  public isNvidiaModelConfigured(target: NvidiaModelTarget): boolean {
+    const raw = this.getRawNvidiaApiKey(target);
     return Boolean(raw && raw.trim() !== '' && !raw.includes('MY_NVIDIA_API_KEY'));
   }
 
   /**
-   * Returns sanitized configuration status for the UI.
-   * NEVER returns the raw key.
+   * Checks whether any valid NVIDIA key is configured.
    */
-  public getNvidiaStatus(): NvidiaCredentialStatus {
-    const rawKey = this.getRawNvidiaApiKey();
-    const isStored = Boolean(this.inMemoryCredentials.nvidiaApiKey);
-    const isConfigured = Boolean(rawKey && rawKey.trim() !== '' && !rawKey.includes('MY_NVIDIA_API_KEY'));
+  public isNvidiaConfigured(): boolean {
+    return (
+      this.isNvidiaModelConfigured('lightning') ||
+      this.isNvidiaModelConfigured('contentSafety') ||
+      this.isNvidiaModelConfigured('safetyGuard8b')
+    );
+  }
+
+  /**
+   * Returns sanitized status for an individual model.
+   */
+  public getModelStatus(target: 'lightning' | 'contentSafety' | 'safetyGuard8b'): NvidiaModelCredentialStatus {
+    let dedicatedStored: string | undefined;
+    let dedicatedEnv: string | undefined;
+
+    if (target === 'lightning') {
+      dedicatedStored = this.inMemoryCredentials.nvidiaLightningKey;
+      dedicatedEnv = process.env.NVIDIA_LIGHTNING_API_KEY;
+    } else if (target === 'contentSafety') {
+      dedicatedStored = this.inMemoryCredentials.nvidiaContentSafetyKey;
+      dedicatedEnv = process.env.NVIDIA_CONTENT_SAFETY_API_KEY;
+    } else {
+      dedicatedStored = this.inMemoryCredentials.nvidiaSafetyGuardKey;
+      dedicatedEnv = process.env.NVIDIA_SAFETY_GUARD_API_KEY;
+    }
+
+    const rawKey = this.getRawNvidiaApiKey(target);
+    const isValid = Boolean(rawKey && rawKey.trim() !== '' && !rawKey.includes('MY_NVIDIA_API_KEY'));
+
+    let source: 'encrypted_storage' | 'environment' | 'shared_fallback' | 'none' = 'none';
+    if (dedicatedStored && dedicatedStored.trim()) {
+      source = 'encrypted_storage';
+    } else if (dedicatedEnv && dedicatedEnv.trim()) {
+      source = 'environment';
+    } else if (this.getRawNvidiaSharedKey()) {
+      source = 'shared_fallback';
+    }
 
     return {
-      isConfigured,
-      status: isConfigured ? 'configured' : 'unconfigured',
+      isConfigured: isValid,
+      status: isValid ? 'configured' : 'unconfigured',
       maskedKey: rawKey ? maskApiKey(rawKey) : undefined,
+      source,
       updatedAt: this.inMemoryCredentials.updatedAt,
-      source: isStored ? 'encrypted_storage' : rawKey ? 'environment' : 'none',
     };
   }
 
   /**
-   * Securely saves or updates the NVIDIA API Key with AES-256-GCM authenticated encryption.
-   * Prevents silent replacement of a valid existing key without explicit confirmation.
+   * Returns sanitized configuration status for the UI across all models.
+   * NEVER returns raw keys.
    */
-  public saveNvidiaApiKey(
+  public getNvidiaStatus(): NvidiaCredentialStatus {
+    const lightning = this.getModelStatus('lightning');
+    const contentSafety = this.getModelStatus('contentSafety');
+    const safetyGuard8b = this.getModelStatus('safetyGuard8b');
+
+    const sharedKey = this.getRawNvidiaSharedKey();
+    const hasShared = Boolean(sharedKey && sharedKey.trim() !== '' && !sharedKey.includes('MY_NVIDIA_API_KEY'));
+    const sharedStatus: NvidiaModelCredentialStatus = {
+      isConfigured: hasShared,
+      status: hasShared ? 'configured' : 'unconfigured',
+      maskedKey: sharedKey ? maskApiKey(sharedKey) : undefined,
+      source: this.inMemoryCredentials.nvidiaApiKey ? 'encrypted_storage' : sharedKey ? 'environment' : 'none',
+      updatedAt: this.inMemoryCredentials.updatedAt,
+    };
+
+    const allConfigured = lightning.isConfigured && contentSafety.isConfigured && safetyGuard8b.isConfigured;
+    const anyConfigured = lightning.isConfigured || contentSafety.isConfigured || safetyGuard8b.isConfigured;
+
+    return {
+      isConfigured: anyConfigured,
+      status: allConfigured ? 'configured' : anyConfigured ? 'partially_configured' : 'unconfigured',
+      maskedKey: sharedStatus.maskedKey || lightning.maskedKey || contentSafety.maskedKey || safetyGuard8b.maskedKey,
+      source:
+        this.inMemoryCredentials.nvidiaLightningKey ||
+        this.inMemoryCredentials.nvidiaContentSafetyKey ||
+        this.inMemoryCredentials.nvidiaSafetyGuardKey ||
+        this.inMemoryCredentials.nvidiaApiKey
+          ? 'encrypted_storage'
+          : anyConfigured
+          ? 'environment'
+          : 'none',
+      updatedAt: this.inMemoryCredentials.updatedAt,
+      models: {
+        lightning,
+        contentSafety,
+        safetyGuard8b,
+      },
+      shared: sharedStatus,
+    };
+  }
+
+  /**
+   * Securely saves or updates an API Key for a specific model target (or shared).
+   * Prevents silent replacement of an existing valid key without explicit confirmation.
+   * Ensures changing one key does NOT affect the other models.
+   */
+  public saveNvidiaModelApiKey(
+    target: NvidiaModelTarget,
     apiKey: string,
     confirmOverwrite = false
-  ): { success: boolean; conflict?: boolean; maskedKey?: string; message: string } {
+  ): { success: boolean; conflict?: boolean; maskedKey?: string; message: string; modelTarget: NvidiaModelTarget } {
     if (!apiKey || typeof apiKey !== 'string' || apiKey.trim() === '') {
-      return { success: false, message: 'Invalid API key. Key cannot be empty.' };
+      return { success: false, message: 'Invalid API key. Key cannot be empty.', modelTarget: target };
     }
 
     const trimmed = apiKey.trim();
 
-    // Prevent silent overwrite if an active, configured key already exists
-    if (this.isNvidiaConfigured() && !confirmOverwrite) {
+    // Check if THIS specific target has an existing configured dedicated key
+    let currentDedicated: string | undefined;
+    if (target === 'lightning') currentDedicated = this.inMemoryCredentials.nvidiaLightningKey;
+    else if (target === 'contentSafety') currentDedicated = this.inMemoryCredentials.nvidiaContentSafetyKey;
+    else if (target === 'safetyGuard8b') currentDedicated = this.inMemoryCredentials.nvidiaSafetyGuardKey;
+    else currentDedicated = this.inMemoryCredentials.nvidiaApiKey;
+
+    if (currentDedicated && currentDedicated.trim() !== '' && !confirmOverwrite) {
       return {
         success: false,
         conflict: true,
-        maskedKey: maskApiKey(this.getRawNvidiaApiKey()!),
-        message: 'An existing NVIDIA API key is already configured. Confirm update to replace it.',
+        maskedKey: maskApiKey(currentDedicated),
+        message: `An existing NVIDIA API key is already configured for ${target}. Confirm update to replace it.`,
+        modelTarget: target,
       };
     }
 
-    this.inMemoryCredentials.nvidiaApiKey = trimmed;
+    if (target === 'lightning') {
+      this.inMemoryCredentials.nvidiaLightningKey = trimmed;
+    } else if (target === 'contentSafety') {
+      this.inMemoryCredentials.nvidiaContentSafetyKey = trimmed;
+    } else if (target === 'safetyGuard8b') {
+      this.inMemoryCredentials.nvidiaSafetyGuardKey = trimmed;
+    } else {
+      this.inMemoryCredentials.nvidiaApiKey = trimmed;
+      process.env.NVIDIA_API_KEY = trimmed;
+    }
+
     this.inMemoryCredentials.updatedAt = new Date().toISOString();
     this.persistToDisk();
-
-    // Reflect into environment for adapter fallback
-    process.env.NVIDIA_API_KEY = trimmed;
 
     return {
       success: true,
       maskedKey: maskApiKey(trimmed),
-      message: 'NVIDIA API key securely encrypted with AES-256-GCM and persisted.',
+      message: `NVIDIA API key for ${target} securely encrypted with AES-256-GCM and persisted.`,
+      modelTarget: target,
     };
   }
 
   /**
-   * Removes the NVIDIA API Key from encrypted persistence and active memory.
+   * Backwards-compatible save for shared key.
    */
-  public removeNvidiaApiKey(): { success: boolean; message: string } {
-    delete this.inMemoryCredentials.nvidiaApiKey;
+  public saveNvidiaApiKey(
+    apiKey: string,
+    confirmOverwrite = false
+  ): { success: boolean; conflict?: boolean; maskedKey?: string; message: string; modelTarget: NvidiaModelTarget } {
+    return this.saveNvidiaModelApiKey('shared', apiKey, confirmOverwrite);
+  }
+
+  /**
+   * Removes an NVIDIA API key for a specific model target (or all).
+   */
+  public removeNvidiaModelApiKey(target: NvidiaModelTarget | 'all'): { success: boolean; message: string } {
+    if (target === 'lightning') {
+      delete this.inMemoryCredentials.nvidiaLightningKey;
+    } else if (target === 'contentSafety') {
+      delete this.inMemoryCredentials.nvidiaContentSafetyKey;
+    } else if (target === 'safetyGuard8b') {
+      delete this.inMemoryCredentials.nvidiaSafetyGuardKey;
+    } else if (target === 'shared') {
+      delete this.inMemoryCredentials.nvidiaApiKey;
+      if (process.env.NVIDIA_API_KEY) delete process.env.NVIDIA_API_KEY;
+    } else if (target === 'all') {
+      delete this.inMemoryCredentials.nvidiaLightningKey;
+      delete this.inMemoryCredentials.nvidiaContentSafetyKey;
+      delete this.inMemoryCredentials.nvidiaSafetyGuardKey;
+      delete this.inMemoryCredentials.nvidiaApiKey;
+      if (process.env.NVIDIA_API_KEY) delete process.env.NVIDIA_API_KEY;
+    }
+
     this.inMemoryCredentials.updatedAt = new Date().toISOString();
     this.persistToDisk();
 
-    // Clear placeholder in env if set
-    if (process.env.NVIDIA_API_KEY) {
-      delete process.env.NVIDIA_API_KEY;
-    }
-
     return {
       success: true,
-      message: 'NVIDIA API key removed successfully.',
+      message: `NVIDIA API key for ${target} removed successfully.`,
     };
+  }
+
+  /**
+   * Backwards-compatible remove for shared key.
+   */
+  public removeNvidiaApiKey(): { success: boolean; message: string } {
+    return this.removeNvidiaModelApiKey('shared');
   }
 
   /**

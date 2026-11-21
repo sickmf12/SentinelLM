@@ -10,7 +10,7 @@ export class NvidiaLightningAdapter implements ProviderAdapter {
   private defaultModel = DEFAULT_LIGHTNING_MODEL;
 
   private getApiKey(): string | undefined {
-    return credentialsStore.getRawNvidiaApiKey();
+    return credentialsStore.getNvidiaLightningKey();
   }
 
   private getBaseUrl(): string {
@@ -38,7 +38,7 @@ export class NvidiaLightningAdapter implements ProviderAdapter {
     const testModel = model || this.defaultModel;
     const apiKey = this.getApiKey();
     if (!apiKey || !apiKey.trim()) {
-      return { ok: false, latencyMs: 0, httpStatus: 401, status: 'unconfigured', message: 'Not Configured: NVIDIA_API_KEY is missing from environment.', model: testModel };
+      return { ok: false, latencyMs: 0, httpStatus: 401, status: 'unconfigured', message: 'Not Configured: NVIDIA Lightning API key is missing.', model: testModel };
     }
 
     const start = Date.now();

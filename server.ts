@@ -757,9 +757,20 @@ app.get('/api/config/nvidia', (req, res) => {
   res.json(credentialsStore.getNvidiaStatus());
 });
 
-// POST /api/config/nvidia: Encrypt and persist NVIDIA API Key with AES-256-GCM
+// POST /api/config/nvidia: Encrypt and persist NVIDIA API Key with AES-256-GCM (Independent Model Targets)
 app.post('/api/config/nvidia', requireManagementAuth, (req, res) => {
-  const { apiKey, confirmOverwrite } = req.body || {};
+  const { apiKey, modelTarget = 'shared', confirmOverwrite } = req.body || {};
+
+  const validTargets = ['lightning', 'contentSafety', 'safetyGuard8b', 'shared'];
+  if (!validTargets.includes(modelTarget)) {
+    res.status(400).json({
+      error: {
+        message: `Invalid modelTarget "${modelTarget}". Valid options: ${validTargets.join(', ')}.`,
+        code: 'INVALID_MODEL_TARGET',
+      },
+    });
+    return;
+  }
 
   if (!apiKey || typeof apiKey !== 'string' || apiKey.trim() === '') {
     res.status(400).json({
@@ -771,7 +782,7 @@ app.post('/api/config/nvidia', requireManagementAuth, (req, res) => {
     return;
   }
 
-  const result = credentialsStore.saveNvidiaApiKey(apiKey, Boolean(confirmOverwrite));
+  const result = credentialsStore.saveNvidiaModelApiKey(modelTarget, apiKey, Boolean(confirmOverwrite));
 
   if (result.conflict) {
     res.status(409).json({
@@ -779,6 +790,7 @@ app.post('/api/config/nvidia', requireManagementAuth, (req, res) => {
         message: result.message,
         code: 'KEY_EXISTS_CONFIRM_REQUIRED',
         maskedKey: result.maskedKey,
+        modelTarget,
       },
     });
     return;
@@ -797,29 +809,84 @@ app.post('/api/config/nvidia', requireManagementAuth, (req, res) => {
   res.json({
     success: true,
     message: result.message,
+    modelTarget,
     status: credentialsStore.getNvidiaStatus(),
   });
 });
 
-// DELETE /api/config/nvidia: Remove active NVIDIA API key from encrypted storage and memory
+// DELETE /api/config/nvidia: Remove active NVIDIA API key for a specific model target (or all)
 app.delete('/api/config/nvidia', requireManagementAuth, (req, res) => {
-  const result = credentialsStore.removeNvidiaApiKey();
+  const modelTarget = (req.query.modelTarget || req.body?.modelTarget || 'shared') as any;
+  const validTargets = ['lightning', 'contentSafety', 'safetyGuard8b', 'shared', 'all'];
+
+  if (!validTargets.includes(modelTarget)) {
+    res.status(400).json({
+      error: {
+        message: `Invalid modelTarget "${modelTarget}". Valid options: ${validTargets.join(', ')}.`,
+        code: 'INVALID_MODEL_TARGET',
+      },
+    });
+    return;
+  }
+
+  const result = credentialsStore.removeNvidiaModelApiKey(modelTarget);
   res.json({
     success: true,
     message: result.message,
+    modelTarget,
     status: credentialsStore.getNvidiaStatus(),
   });
 });
 
-// POST /api/config/nvidia/test: Run independent live connection probes for all three NVIDIA models
+// POST /api/config/nvidia/test: Run independent live connection probes for NVIDIA models
 app.post('/api/config/nvidia/test', requireManagementAuth, async (req, res) => {
+  const { modelTarget = 'all' } = req.body || {};
   const isConfigured = credentialsStore.isNvidiaConfigured();
 
+  if (modelTarget === 'lightning') {
+    const lightningRes = await providerRegistry.getAdapter('nvidia')?.testConnection('nvidia/nemotron-3.5-lightning-30b-a3b') || {
+      ok: false,
+      status: 'unconfigured' as const,
+      latencyMs: 0,
+      message: 'NVIDIA provider adapter unavailable',
+      model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    };
+    res.json({
+      isConfigured: credentialsStore.isNvidiaModelConfigured('lightning'),
+      timestamp: new Date().toISOString(),
+      models: { lightning: lightningRes },
+    });
+    return;
+  }
+
+  if (modelTarget === 'contentSafety') {
+    const contentSafetyRes = await nemotronClassifier.testConnection('nvidia/nemotron-3.5-content-safety');
+    res.json({
+      isConfigured: credentialsStore.isNvidiaModelConfigured('contentSafety'),
+      timestamp: new Date().toISOString(),
+      models: { contentSafety: contentSafetyRes },
+    });
+    return;
+  }
+
+  if (modelTarget === 'safetyGuard8b') {
+    const safetyGuardRes = await nemotronClassifier.testConnection('nvidia/llama-3.1-nemotron-safety-guard-8b-v3');
+    res.json({
+      isConfigured: credentialsStore.isNvidiaModelConfigured('safetyGuard8b'),
+      timestamp: new Date().toISOString(),
+      models: { safetyGuard8b: safetyGuardRes },
+    });
+    return;
+  }
+
+  // Default: probe all three models in parallel
   const [lightningRes, contentSafetyRes, safetyGuardRes] = await Promise.all([
     providerRegistry.getAdapter('nvidia')?.testConnection('nvidia/nemotron-3.5-lightning-30b-a3b') || {
       ok: false,
-      status: 'unconfigured',
+      status: 'unconfigured' as const,
+      latencyMs: 0,
       message: 'NVIDIA provider adapter unavailable',
+      model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
     },
     nemotronClassifier.testConnection('nvidia/nemotron-3.5-content-safety'),
     nemotronClassifier.testConnection('nvidia/llama-3.1-nemotron-safety-guard-8b-v3'),

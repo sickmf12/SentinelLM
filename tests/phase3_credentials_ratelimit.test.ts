@@ -11,6 +11,7 @@ import {
   decryptPayload,
   maskApiKey,
   MasterKeyRecoveryError,
+  NvidiaModelTarget,
 } from '../gateway/storage/credentialsStore.ts';
 import {
   SlidingWindowRateLimiter,
@@ -19,6 +20,8 @@ import {
   managementLimiter,
   fileUploadLimiter,
 } from '../gateway/core/rateLimiter.ts';
+import { NvidiaLightningAdapter } from '../gateway/providers/nvidiaLightningAdapter.ts';
+import { nemotronClassifier } from '../gateway/ai/nemotronClassifier.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -156,6 +159,132 @@ describe('Phase 3: Secure Persistent API-Key Management (AES-256-GCM)', () => {
     // Verify file is still decryptable and contains the target key
     const reloadedStore = new CredentialsStore();
     assert.equal(reloadedStore.getRawNvidiaApiKey(), testKey);
+  });
+
+  it('stores and isolates three independent encrypted NVIDIA keys for lightning, contentSafety, and safetyGuard8b', () => {
+    const testStore = new CredentialsStore();
+    const lightningKey = 'nvapi-lightning-test-key-111111111111';
+    const contentSafetyKey = 'nvapi-contentsafety-test-key-222222222222';
+    const safetyGuardKey = 'nvapi-safetyguard-test-key-333333333333';
+
+    // Save all three keys independently
+    const res1 = testStore.saveNvidiaModelApiKey('lightning', lightningKey, true);
+    const res2 = testStore.saveNvidiaModelApiKey('contentSafety', contentSafetyKey, true);
+    const res3 = testStore.saveNvidiaModelApiKey('safetyGuard8b', safetyGuardKey, true);
+
+    assert.equal(res1.success, true);
+    assert.equal(res2.success, true);
+    assert.equal(res3.success, true);
+
+    // Verify independent resolution
+    assert.equal(testStore.getNvidiaLightningKey(), lightningKey);
+    assert.equal(testStore.getNvidiaContentSafetyKey(), contentSafetyKey);
+    assert.equal(testStore.getNvidiaSafetyGuardKey(), safetyGuardKey);
+
+    // Verify status returns all three models configured independently
+    const status = testStore.getNvidiaStatus();
+    assert.equal(status.status, 'configured');
+    assert.equal(status.models.lightning.isConfigured, true);
+    assert.equal(status.models.lightning.maskedKey, maskApiKey(lightningKey));
+    assert.equal(status.models.contentSafety.isConfigured, true);
+    assert.equal(status.models.contentSafety.maskedKey, maskApiKey(contentSafetyKey));
+    assert.equal(status.models.safetyGuard8b.isConfigured, true);
+    assert.equal(status.models.safetyGuard8b.maskedKey, maskApiKey(safetyGuardKey));
+  });
+
+  it('ensures modifying one model key does not mutate or overwrite the other two keys', () => {
+    const testStore = new CredentialsStore();
+    const initialLightning = 'nvapi-lightning-original-aaaa';
+    const initialSafety = 'nvapi-safety-original-bbbb';
+    const initialGuard = 'nvapi-guard-original-cccc';
+
+    testStore.saveNvidiaModelApiKey('lightning', initialLightning, true);
+    testStore.saveNvidiaModelApiKey('contentSafety', initialSafety, true);
+    testStore.saveNvidiaModelApiKey('safetyGuard8b', initialGuard, true);
+
+    // Mutate only contentSafety key
+    const updatedSafety = 'nvapi-safety-mutated-9999';
+    testStore.saveNvidiaModelApiKey('contentSafety', updatedSafety, true);
+
+    // Verify lightning and guard keys remained completely untouched
+    assert.equal(testStore.getNvidiaLightningKey(), initialLightning);
+    assert.equal(testStore.getNvidiaSafetyGuardKey(), initialGuard);
+    assert.equal(testStore.getNvidiaContentSafetyKey(), updatedSafety);
+  });
+
+  it('correctly routes keys to upstream adapters and safety classifiers', () => {
+    const lightningKey = 'nvapi-lightning-routing-key-1111';
+    const contentSafetyKey = 'nvapi-contentsafety-routing-key-2222';
+    const safetyGuardKey = 'nvapi-safetyguard-routing-key-3333';
+
+    credentialsStore.saveNvidiaModelApiKey('lightning', lightningKey, true);
+    credentialsStore.saveNvidiaModelApiKey('contentSafety', contentSafetyKey, true);
+    credentialsStore.saveNvidiaModelApiKey('safetyGuard8b', safetyGuardKey, true);
+
+    const lightningAdapter = new NvidiaLightningAdapter();
+
+    // Adapter should resolve to dedicated lightning key
+    assert.equal((lightningAdapter as any).getApiKey(), lightningKey);
+
+    // Nemotron classifier should resolve contentSafety and safetyGuard8b to their respective keys
+    assert.equal(nemotronClassifier.getContentSafetyApiKey(), contentSafetyKey);
+    assert.equal(nemotronClassifier.getSafetyGuardApiKey(), safetyGuardKey);
+    assert.equal(nemotronClassifier.getApiKey('nvidia/nemotron-3.5-content-safety'), contentSafetyKey);
+    assert.equal(nemotronClassifier.getApiKey('nvidia/llama-3.1-nemotron-safety-guard-8b-v3'), safetyGuardKey);
+  });
+
+  it('falls back to shared key when a model lacks a dedicated key', () => {
+    const testStore = new CredentialsStore();
+    // Clear dedicated keys, set shared key
+    testStore.removeNvidiaModelApiKey('lightning');
+    testStore.removeNvidiaModelApiKey('contentSafety');
+    testStore.removeNvidiaModelApiKey('safetyGuard8b');
+
+    const sharedKey = 'nvapi-shared-fallback-key-5555';
+    testStore.saveNvidiaModelApiKey('shared', sharedKey, true);
+
+    // All models should fall back to the shared key
+    assert.equal(testStore.getNvidiaLightningKey(), sharedKey);
+    assert.equal(testStore.getNvidiaContentSafetyKey(), sharedKey);
+    assert.equal(testStore.getNvidiaSafetyGuardKey(), sharedKey);
+
+    // Check status reports source as shared_fallback
+    const status = testStore.getNvidiaStatus();
+    assert.equal(status.models.lightning.source, 'shared_fallback');
+    assert.equal(status.models.contentSafety.source, 'shared_fallback');
+    assert.equal(status.models.safetyGuard8b.source, 'shared_fallback');
+  });
+
+  it('enforces overwrite protection independently per model target', () => {
+    const testStore = new CredentialsStore();
+    testStore.saveNvidiaModelApiKey('lightning', 'nvapi-lightning-lock-1', true);
+
+    // Attempting overwrite without confirmOverwrite should conflict
+    const overwriteConflict = testStore.saveNvidiaModelApiKey('lightning', 'nvapi-lightning-lock-2', false);
+    assert.equal(overwriteConflict.success, false);
+    assert.equal(overwriteConflict.conflict, true);
+    assert.equal(overwriteConflict.modelTarget, 'lightning');
+
+    // But saving a different model (contentSafety) without confirmOverwrite should succeed if it had no key
+    testStore.removeNvidiaModelApiKey('contentSafety');
+    const newTargetSave = testStore.saveNvidiaModelApiKey('contentSafety', 'nvapi-safety-fresh-key', false);
+    assert.equal(newTargetSave.success, true);
+  });
+
+  it('removes a model key independently leaving other models intact', () => {
+    const testStore = new CredentialsStore();
+    testStore.removeNvidiaModelApiKey('shared'); // ensure no shared fallback
+    testStore.saveNvidiaModelApiKey('lightning', 'nvapi-lightning-keep', true);
+    testStore.saveNvidiaModelApiKey('contentSafety', 'nvapi-safety-to-delete', true);
+    testStore.saveNvidiaModelApiKey('safetyGuard8b', 'nvapi-guard-keep', true);
+
+    // Remove only contentSafety
+    testStore.removeNvidiaModelApiKey('contentSafety');
+
+    assert.equal(testStore.isNvidiaModelConfigured('lightning'), true);
+    assert.equal(testStore.isNvidiaModelConfigured('safetyGuard8b'), true);
+    assert.equal(testStore.getModelStatus('contentSafety').isConfigured, false);
+    assert.equal(testStore.getNvidiaContentSafetyKey(), undefined);
   });
 });
 
