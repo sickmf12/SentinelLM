@@ -428,6 +428,49 @@ Encrypts and persists an API key using AES-256-GCM. Requires management auth.
 
 ---
 
+### `DELETE /api/config/nvidia`
+Removes the encrypted API key for a specified model target (`lightning`, `safetyGuard8b`, `shared`, or `all`) from memory and encrypted disk storage without affecting other model keys. Requires management auth.
+
+#### Query Parameter or Request Body
+- `modelTarget` (optional, string): Target model key to delete (`"lightning"`, `"safetyGuard8b"`, `"shared"`, or `"all"`; defaults to `"shared"`).
+
+#### Request Example
+```http
+DELETE /api/config/nvidia?modelTarget=lightning HTTP/1.1
+Authorization: Bearer <MANAGEMENT_KEY>
+```
+
+#### Response (HTTP 200 OK)
+```json
+{
+  "success": true,
+  "message": "Encrypted NVIDIA API key for target 'lightning' removed from persistent storage.",
+  "modelTarget": "lightning",
+  "status": {
+    "isConfigured": true,
+    "status": "configured",
+    "maskedKey": "nvapi-••••YGrt",
+    "source": "encrypted_storage",
+    "models": {
+      "lightning": {
+        "isConfigured": false,
+        "status": "unconfigured",
+        "maskedKey": null,
+        "source": "none"
+      },
+      "safetyGuard8b": {
+        "isConfigured": true,
+        "status": "configured",
+        "maskedKey": "nvapi-••••QjZr",
+        "source": "encrypted_storage"
+      }
+    }
+  }
+}
+```
+
+---
+
 ### `POST /api/config/nvidia/test`
 Runs an independent live connection probe against NVIDIA NIM for a specific model target.
 
