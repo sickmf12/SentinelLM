@@ -9,7 +9,7 @@
     "start": "tsx server.ts",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/security_engine.test.ts tests/phase3_credentials_ratelimit.test.ts"
+    "test": "tsx --test tests/security_engine.test.ts tests/phase3_credentials_ratelimit.test.ts tests/phase6_postgresql_integration.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

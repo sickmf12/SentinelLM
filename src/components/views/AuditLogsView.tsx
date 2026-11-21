@@ -39,7 +39,7 @@ export const AuditLogsView: React.FC = () => {
     try {
       const res = await fetch('/api/audit-logs');
       const data = await res.json();
-      setLogs(data || []);
+      setLogs(Array.isArray(data) ? data : (data.items || []));
     } catch {
       // ignore
     } finally {

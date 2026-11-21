@@ -18,6 +18,7 @@ export const Header: React.FC<HeaderProps> = ({ health, onOpenPlayground }) => {
   const isNvidiaOnline = health?.nvidia?.status === 'online';
   const isRagOnline = health?.ragService?.status === 'online' && health?.chromaDb?.status === 'online';
   const isFallback = health?.fallbackPolicy?.isActive ?? true;
+  const isDbOnline = health?.database?.status === 'connected';
 
   return (
     <header className="h-16 border-b border-gray-800 bg-[#0B101B]/95 backdrop-blur-md px-6 flex items-center justify-between sticky top-0 z-40">
@@ -53,6 +54,15 @@ export const Header: React.FC<HeaderProps> = ({ health, onOpenPlayground }) => {
           <span className="text-gray-400">RAG Threat Intel:</span>
           <span className={`font-semibold ${isRagOnline ? 'text-cyan-300' : 'text-amber-300'}`}>
             {isRagOnline ? 'Online (ChromaDB)' : 'Fallback Policy Active'}
+          </span>
+        </div>
+
+        {/* PostgreSQL Database Status */}
+        <div className="hidden xl:flex items-center space-x-2 px-3 py-1.5 rounded-md bg-[#111928] border border-gray-800 text-xs">
+          <Database className={`w-3.5 h-3.5 ${isDbOnline ? 'text-indigo-400' : 'text-amber-400'}`} />
+          <span className="text-gray-400">PostgreSQL:</span>
+          <span className={`font-semibold ${isDbOnline ? 'text-indigo-300' : 'text-amber-300'}`}>
+            {isDbOnline ? 'Connected' : 'Local Fallback'}
           </span>
         </div>
 

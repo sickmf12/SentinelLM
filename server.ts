@@ -204,6 +204,21 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
       gatewayLatencyMs: gatewayLatency,
     });
 
+    sentinelStore.recordGatewayRequest({
+      requestId,
+      model: payload.model,
+      requestStatus: 'blocked',
+      latencyMs: gatewayLatency,
+      gatewayLatencyMs: gatewayLatency,
+      upstreamLatencyMs: 0,
+      ragUsage: ragResult.status === 'success' && ragResult.relevantMatchesCount > 0,
+      ragBackend: ragResult.storageBackend || 'chromadb',
+      ragMatchesCount: ragResult.relevantMatchesCount,
+      ragHighestSimilarity: ragResult.highestSimilarity,
+      finalDecision: 'BLOCK',
+      statusCode: 403,
+    });
+
     res.status(403).json({
       error: {
         message: `SentinelLM Gateway Blocked Request: ${decision.decisionExplanation}`,
@@ -285,6 +300,21 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
           upstreamLatencyMs: upstreamLatency,
         });
 
+        sentinelStore.recordGatewayRequest({
+          requestId,
+          model: payload.model,
+          requestStatus: 'blocked_output',
+          latencyMs: totalLatency,
+          gatewayLatencyMs: gatewayLatency,
+          upstreamLatencyMs: upstreamLatency,
+          ragUsage: ragResult.status === 'success' && ragResult.relevantMatchesCount > 0,
+          ragBackend: ragResult.storageBackend || 'chromadb',
+          ragMatchesCount: ragResult.relevantMatchesCount,
+          ragHighestSimilarity: ragResult.highestSimilarity,
+          finalDecision: 'BLOCK',
+          statusCode: 403,
+        });
+
         res.setHeader('X-SentinelLM-Verdict', 'BLOCK');
         res.setHeader('X-SentinelLM-Response-Safety', 'UNSAFE');
         res.status(403).json({
@@ -317,6 +347,21 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
       outputTokens: completion.usage?.completion_tokens,
     });
 
+    sentinelStore.recordGatewayRequest({
+      requestId,
+      model: payload.model,
+      requestStatus: 'success',
+      latencyMs: totalLatency,
+      gatewayLatencyMs: gatewayLatency,
+      upstreamLatencyMs: upstreamLatency,
+      ragUsage: ragResult.status === 'success' && ragResult.relevantMatchesCount > 0,
+      ragBackend: ragResult.storageBackend || 'chromadb',
+      ragMatchesCount: ragResult.relevantMatchesCount,
+      ragHighestSimilarity: ragResult.highestSimilarity,
+      finalDecision: decision.recommendedAction,
+      statusCode: 200,
+    });
+
     res.json(completion);
   } catch (err: unknown) {
     const totalLatency = Date.now() - reqStart;
@@ -333,6 +378,21 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
       securityVerdict: 'ALLOW',
       totalLatencyMs: totalLatency,
       gatewayLatencyMs: gatewayLatency,
+    });
+
+    sentinelStore.recordGatewayRequest({
+      requestId,
+      model: payload.model,
+      requestStatus: 'error',
+      latencyMs: totalLatency,
+      gatewayLatencyMs: gatewayLatency,
+      upstreamLatencyMs: 0,
+      ragUsage: ragResult.status === 'success' && ragResult.relevantMatchesCount > 0,
+      ragBackend: ragResult.storageBackend || 'chromadb',
+      ragMatchesCount: ragResult.relevantMatchesCount,
+      ragHighestSimilarity: ragResult.highestSimilarity,
+      finalDecision: 'ALLOW',
+      statusCode: 502,
     });
 
     res.status(502).json({
@@ -418,10 +478,27 @@ app.get('/api/health', async (req, res) => {
   const isRagFallback = ragHealth.status === 'offline' || chromaHealth.status === 'offline';
   const persistentRagStats = ragThreatClient.getPersistentStoreStats();
   const isClassifierOnline = nemoTest.ok;
+  const currentTimestamp = new Date().toISOString();
+
+  // Record Table E system health history snapshot
+  sentinelStore.recordHealthSnapshot({
+    timestamp: currentTimestamp,
+    overallStatus: 'healthy',
+    postgresStatus: dbStatus.status,
+    chromadbStatus: chromaHealth.status,
+    ragServiceStatus: ragHealth.status,
+    providersStatus: providerHealth as any,
+    latencyMs: nemoTest.latencyMs || 0,
+    details: {
+      isClassifierOnline,
+      isRagFallback,
+      dbConfigured: dbStatus.isConfigured,
+    },
+  });
 
   res.json({
     status: 'healthy',
-    timestamp: new Date().toISOString(),
+    timestamp: currentTimestamp,
     uptimeSeconds: Math.floor(process.uptime()),
     nvidia: {
       model: nemoTest.model,
@@ -469,14 +546,75 @@ app.get('/api/classifier-failures', (req, res) => {
   });
 });
 
-// Security Events Feed
+// Security Events Feed (Legacy compatibility)
 app.get('/api/events', (req, res) => {
   res.json(sentinelStore.getEvents(40));
 });
 
-// Audit Logs
-app.get('/api/audit-logs', (req, res) => {
-  res.json(sentinelStore.getAuditLogs(60));
+// Database Health Status (Table A-E and connection state)
+app.get('/api/db/health', async (req, res) => {
+  const status = await dbManager.getStatus();
+  res.json(status);
+});
+
+// Database Statistics & Local Fallback State
+app.get('/api/db/stats', async (req, res) => {
+  const stats = await dbManager.getDatabaseStats();
+  res.json(stats);
+});
+
+// Paginated Security Events Feed (Table B)
+app.get('/api/security-events', async (req, res) => {
+  const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
+  const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
+  const category = req.query.category as string | undefined;
+  const decision = req.query.decision as string | undefined;
+  const severity = req.query.severity as string | undefined;
+
+  const result = await sentinelStore.getSecurityEvents({ limit, offset, category, decision, severity });
+  res.json(result);
+});
+
+// Paginated Gateway Request Logs (Table C)
+app.get('/api/gateway-requests', async (req, res) => {
+  const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
+  const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
+  const model = req.query.model as string | undefined;
+  const decision = req.query.decision as string | undefined;
+  const status = req.query.status as string | undefined;
+
+  const result = await sentinelStore.getGatewayRequests({ limit, offset, model, decision, status });
+  res.json(result);
+});
+
+// Audit Logs (Table D - with pagination, filtering & backward compatibility)
+app.get('/api/audit-logs', async (req, res) => {
+  const hasPagination =
+    req.query.limit !== undefined ||
+    req.query.offset !== undefined ||
+    req.query.action !== undefined ||
+    req.query.actor !== undefined;
+  const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 60;
+  const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
+  const action = req.query.action as string | undefined;
+  const actor = req.query.actor as string | undefined;
+
+  if (hasPagination) {
+    const result = await sentinelStore.getAuditLogsFiltered({ limit, offset, action, actor });
+    res.json(result);
+  } else {
+    res.json(sentinelStore.getAuditLogs(limit));
+  }
+});
+
+// System Health History (Table E)
+app.get('/api/system-health/history', async (req, res) => {
+  const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
+  const history = await sentinelStore.getHealthHistory(limit);
+  res.json({
+    total: history.length,
+    items: history,
+  });
 });
 
 // Security Scan History
@@ -971,6 +1109,27 @@ async function startServer() {
   }
 
   const server = http.createServer(app);
+
+  // Initialize PostgreSQL schema if configured
+  if (dbManager.isConfigured()) {
+    dbManager.initSchema().then((res) => {
+      console.log(`[SentinelLM Database] ${res.message}`);
+    }).catch((err) => {
+      console.warn(`[SentinelLM Database] Schema initialization notice: ${err?.message || err}`);
+    });
+  }
+
+  // Graceful shutdown handling
+  const handleShutdown = async () => {
+    console.log('[SentinelLM] Closing HTTP and database connections...');
+    await dbManager.shutdown();
+    server.close(() => {
+      process.exit(0);
+    });
+  };
+  process.on('SIGINT', handleShutdown);
+  process.on('SIGTERM', handleShutdown);
+
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[SentinelLM Gateway] Running on http://0.0.0.0:${PORT}`);
     console.log(`[SentinelLM Ingress] POST http://0.0.0.0:${PORT}/v1/chat/completions`);

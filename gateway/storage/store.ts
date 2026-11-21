@@ -3,7 +3,14 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { NemotronErrorCategory, SecurityDecision } from '../core/types.ts';
-import { dbManager } from './db.ts';
+import {
+  dbManager,
+  GatewayRequestLog,
+  SystemHealthSnapshot,
+  SecurityEventFilter,
+  GatewayRequestFilter,
+  AuditLogFilter,
+} from './db.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -112,6 +119,8 @@ export class SentinelStore {
   private auditLogs: AuditLog[] = [];
   private failedClassifierLogs: FailedClassifierRecord[] = [];
   private apiKeys: ClientApiKey[] = [];
+  private healthHistory: SystemHealthSnapshot[] = [];
+  private gatewayRequests: GatewayRequestLog[] = [];
 
   constructor() {
     this.initStorage();
@@ -249,22 +258,38 @@ export class SentinelStore {
     dbManager.recordScan(decision).catch(() => {});
   }
 
-  public recordSecurityEvent(event: SecurityEvent): void {
+  public async recordSecurityEvent(event: SecurityEvent): Promise<void> {
     this.events.unshift(event);
     if (this.events.length > 100) {
       this.events.pop();
     }
     // Asynchronously mirror to PostgreSQL if configured
-    dbManager.recordSecurityEvent(event).catch(() => {});
+    await dbManager.recordSecurityEvent(event).catch(() => {});
   }
 
-  public recordAuditLog(log: AuditLog): void {
+  public async recordAuditLog(log: AuditLog): Promise<void> {
     this.auditLogs.unshift(log);
     if (this.auditLogs.length > 300) {
       this.auditLogs.pop();
     }
     // Asynchronously mirror to PostgreSQL if configured
-    dbManager.recordAuditLog(log).catch(() => {});
+    await dbManager.recordAuditLog(log).catch(() => {});
+  }
+
+  public async recordGatewayRequest(log: GatewayRequestLog): Promise<void> {
+    this.gatewayRequests.unshift(log);
+    if (this.gatewayRequests.length > 300) {
+      this.gatewayRequests.pop();
+    }
+    await dbManager.recordGatewayRequest(log).catch(() => {});
+  }
+
+  public async recordHealthSnapshot(snapshot: SystemHealthSnapshot): Promise<void> {
+    this.healthHistory.unshift(snapshot);
+    if (this.healthHistory.length > 100) {
+      this.healthHistory.pop();
+    }
+    await dbManager.recordHealthSnapshot(snapshot).catch(() => {});
   }
 
   public getScans(limit = 50): SecurityDecision[] {
@@ -277,6 +302,132 @@ export class SentinelStore {
 
   public getEvents(limit = 30): SecurityEvent[] {
     return this.events.slice(0, limit);
+  }
+
+  public async getSecurityEvents(filter?: SecurityEventFilter): Promise<{ total: number; limit: number; offset: number; items: any[] }> {
+    const limit = Math.min(filter?.limit || 50, 200);
+    const offset = filter?.offset || 0;
+
+    if (dbManager.isConfigured()) {
+      try {
+        const dbResult = await dbManager.getSecurityEvents(filter);
+        if (dbResult && dbResult.items) {
+          return { total: dbResult.total, limit, offset, items: dbResult.items };
+        }
+      } catch {
+        // Fallback to local memory
+      }
+    }
+
+    let filtered = [...this.events];
+    if (filter?.category) {
+      filtered = filtered.filter(
+        (e) => (e as any).threatCategory === filter.category || (e.metadata as any)?.category === filter.category
+      );
+    }
+    if (filter?.decision) {
+      filtered = filtered.filter(
+        (e) => (e as any).decision === filter.decision || (e.eventType === 'ATTACK_BLOCKED' ? 'BLOCK' : 'REVIEW') === filter.decision
+      );
+    }
+    if (filter?.severity) {
+      filtered = filtered.filter((e) => e.severity === filter.severity);
+    }
+
+    const total = filtered.length;
+    const items = filtered.slice(offset, offset + limit);
+    return { total, limit, offset, items };
+  }
+
+  public async getGatewayRequests(filter?: GatewayRequestFilter): Promise<{ total: number; limit: number; offset: number; items: any[] }> {
+    const limit = Math.min(filter?.limit || 50, 200);
+    const offset = filter?.offset || 0;
+
+    if (dbManager.isConfigured()) {
+      try {
+        const dbResult = await dbManager.getGatewayRequests(filter);
+        if (dbResult && dbResult.items) {
+          return { total: dbResult.total, limit, offset, items: dbResult.items };
+        }
+      } catch {
+        // Fallback to local memory
+      }
+    }
+
+    let filtered: GatewayRequestLog[] = this.gatewayRequests.length > 0
+      ? [...this.gatewayRequests]
+      : this.auditLogs.map((l) => ({
+          id: l.id,
+          requestId: l.requestId,
+          timestamp: l.timestamp,
+          model: l.modelAlias,
+          requestStatus: l.statusCode < 400 ? 'success' : 'error',
+          latencyMs: l.totalLatencyMs,
+          gatewayLatencyMs: l.gatewayLatencyMs,
+          upstreamLatencyMs: l.upstreamLatencyMs || 0,
+          ragUsage: false,
+          ragBackend: 'chromadb',
+          ragMatchesCount: 0,
+          ragHighestSimilarity: 0.0,
+          finalDecision: l.securityVerdict,
+          statusCode: l.statusCode,
+        }));
+
+    if (filter?.model) {
+      filtered = filtered.filter((r) => r.model.toLowerCase().includes(filter.model!.toLowerCase()));
+    }
+    if (filter?.decision) {
+      filtered = filtered.filter((r) => r.finalDecision === filter.decision);
+    }
+    if (filter?.status) {
+      filtered = filtered.filter((r) => r.requestStatus === filter.status);
+    }
+
+    const total = filtered.length;
+    const items = filtered.slice(offset, offset + limit);
+    return { total, limit, offset, items };
+  }
+
+  public async getAuditLogsFiltered(filter?: AuditLogFilter): Promise<{ total: number; limit: number; offset: number; items: any[] }> {
+    const limit = Math.min(filter?.limit || 50, 200);
+    const offset = filter?.offset || 0;
+
+    if (dbManager.isConfigured()) {
+      try {
+        const dbResult = await dbManager.getAuditLogs(filter);
+        if (dbResult && dbResult.items) {
+          return { total: dbResult.total, limit, offset, items: dbResult.items };
+        }
+      } catch {
+        // Fallback to local
+      }
+    }
+
+    let filtered = [...this.auditLogs];
+    if (filter?.action) {
+      filtered = filtered.filter((l) => (l as any).action === filter.action);
+    }
+    if (filter?.actor) {
+      filtered = filtered.filter((l) => (l as any).actor === filter.actor);
+    }
+
+    const total = filtered.length;
+    const items = filtered.slice(offset, offset + limit);
+    return { total, limit, offset, items };
+  }
+
+  public async getHealthHistory(limit = 50): Promise<any[]> {
+    if (dbManager.isConfigured()) {
+      try {
+        const dbResult = await dbManager.getHealthHistory(limit);
+        if (dbResult && dbResult.length > 0) {
+          return dbResult;
+        }
+      } catch {
+        // Fallback
+      }
+    }
+    return this.healthHistory.slice(0, limit);
   }
 
   public getAuditLogs(limit = 50): AuditLog[] {
@@ -349,6 +500,9 @@ export class SentinelStore {
     this.apiKeys.push(newKey);
     this.persistApiKeysToDisk();
 
+    // Mirror metadata to PostgreSQL (never raw key secret)
+    dbManager.recordApiKeyMetadata(newKey).catch(() => {});
+
     this.recordSecurityEvent({
       id: `ev-key-${Date.now()}`,
       eventType: 'KEY_ROTATED',
@@ -366,6 +520,9 @@ export class SentinelStore {
     if (!key) return false;
     key.status = 'revoked';
     this.persistApiKeysToDisk();
+
+    // Mirror revocation to PostgreSQL
+    dbManager.revokeApiKey(id, 'Revoked by administrator').catch(() => {});
 
     this.recordSecurityEvent({
       id: `ev-revoke-${Date.now()}`,

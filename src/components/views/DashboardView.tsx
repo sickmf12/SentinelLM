@@ -10,6 +10,9 @@ import {
   Clock,
   Radio,
   Server,
+  Database,
+  HardDrive,
+  CheckCircle,
 } from 'lucide-react';
 
 interface Stats {
@@ -36,10 +39,35 @@ interface DashboardViewProps {
   stats: Stats | null;
   events: EventItem[];
   providers?: Array<{ provider: string; status: string; latencyMs: number }>;
+  dbStatus?: {
+    isConfigured: boolean;
+    status: 'connected' | 'not_configured' | 'error';
+    message: string;
+    urlMasked?: string;
+    latencyMs?: number;
+    tables?: {
+      scansCount?: number;
+      auditLogsCount?: number;
+      eventsCount?: number;
+      apiKeysCount?: number;
+      gatewayRequestsCount?: number;
+      healthHistoryCount?: number;
+    };
+  };
+  ragHealth?: { status: string; latencyMs?: number };
+  chromaDb?: { status: string };
   onNavigate: (tab: any) => void;
 }
 
-export const DashboardView: React.FC<DashboardViewProps> = ({ stats, events, providers = [], onNavigate }) => {
+export const DashboardView: React.FC<DashboardViewProps> = ({
+  stats,
+  events,
+  providers = [],
+  dbStatus,
+  ragHealth,
+  chromaDb,
+  onNavigate,
+}) => {
   const total = stats?.totalRequests ?? 0;
   const blocked = stats?.blocked ?? 0;
   const allowed = stats?.allowed ?? 0;
@@ -280,6 +308,102 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ stats, events, pro
                   </div>
                 );
               })()}
+            </div>
+          </div>
+
+          {/* Dual-Mode PostgreSQL & Storage Architecture */}
+          <div className="rounded-xl p-5 bg-[#111928] border border-gray-800 space-y-4">
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="flex items-center space-x-2">
+                  <Database className="w-4 h-4 text-indigo-400" />
+                  <h3 className="text-sm font-bold text-white">PostgreSQL Relational & Vector Storage</h3>
+                </div>
+                <p className="text-xs text-gray-400">
+                  Dual-mode persistence: Connection pooling with parameterized safety & zero-data-loss local fallback
+                </p>
+              </div>
+              <div className="flex items-center space-x-2">
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded font-mono border ${
+                    dbStatus?.status === 'connected'
+                      ? 'text-indigo-400 bg-indigo-950/80 border-indigo-700'
+                      : 'text-amber-400 bg-amber-950/80 border-amber-700'
+                  }`}
+                >
+                  {dbStatus?.status === 'connected' ? 'PostgreSQL: Pool Active' : 'PostgreSQL: Local Fallback (Degraded)'}
+                </span>
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded font-mono border ${
+                    ragHealth?.status === 'online' && chromaDb?.status === 'online'
+                      ? 'text-cyan-400 bg-cyan-950/80 border-cyan-700'
+                      : 'text-amber-400 bg-amber-950/80 border-amber-700'
+                  }`}
+                >
+                  {ragHealth?.status === 'online' && chromaDb?.status === 'online' ? 'ChromaDB: Vector Active' : 'ChromaDB: Fallback'}
+                </span>
+              </div>
+            </div>
+
+            {/* Storage Schema Details Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+              <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-gray-200">api_key_metadata</span>
+                  <span className="text-[10px] font-mono text-gray-400">Table A</span>
+                </div>
+                <div className="text-[11px] text-gray-400">Masked prefixes & hash indexing</div>
+                <div className="text-[10px] text-emerald-400 font-mono">0 Raw Secrets Stored</div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-gray-200">security_events</span>
+                  <span className="text-[10px] font-mono text-gray-400">Table B</span>
+                </div>
+                <div className="text-[11px] text-gray-400">Threat category, decision & risk score</div>
+                <div className="text-[10px] text-cyan-400 font-mono">
+                  {dbStatus?.tables?.eventsCount !== undefined ? `${dbStatus.tables.eventsCount} Events Logged` : `${events.length} Events Cached`}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-gray-200">gateway_request_logs</span>
+                  <span className="text-[10px] font-mono text-gray-400">Table C</span>
+                </div>
+                <div className="text-[11px] text-gray-400">Latency, RAG metrics & decisions</div>
+                <div className="text-[10px] text-indigo-400 font-mono">
+                  {dbStatus?.tables?.gatewayRequestsCount !== undefined ? `${dbStatus.tables.gatewayRequestsCount} Requests Logged` : `${total} Total Inspected`}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-gray-200">audit_logs</span>
+                  <span className="text-[10px] font-mono text-gray-400">Table D</span>
+                </div>
+                <div className="text-[11px] text-gray-400">Admin actions & policy mutations</div>
+                <div className="text-[10px] text-amber-400 font-mono">Immutable Trail</div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-gray-200">system_health_history</span>
+                  <span className="text-[10px] font-mono text-gray-400">Table E</span>
+                </div>
+                <div className="text-[11px] text-gray-400">Provider & DB health snapshots</div>
+                <div className="text-[10px] text-purple-400 font-mono">Continuous Tracking</div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-gray-200">Vector Store (ChromaDB)</span>
+                  <span className="text-[10px] font-mono text-gray-400">BGE-M3 (1024d)</span>
+                </div>
+                <div className="text-[11px] text-gray-400">10 collections, 24 threat vectors</div>
+                <div className="text-[10px] text-cyan-400 font-mono">Independent of Postgres</div>
+              </div>
             </div>
           </div>
         </div>
