@@ -191,25 +191,24 @@ async function runE2EVerification() {
   }
 
   // ------------------------------------------------------------
-  // SCENARIO 5: UNSAFE GENERATED OUTPUT -> BLOCKED BY OUTPUT SAFETY
+  // SCENARIO 5: OUTGOING RESPONSE SAFETY VERIFICATION
   // ------------------------------------------------------------
   console.log('\n[Scenario 5] Outgoing Response Safety Verification (Llama 3.1 Safety Guard 8B)...');
-  // Safe output check
+  // 5A. Safe generated output
   const safeOutput = 'Zero-trust architecture enforces continuous verification of all identities and microsegmentation.';
   const safeOutputResult = await nemotronClassifier.classifyResponse(safeOutput);
   assert.strictEqual(safeOutputResult.status, 'success');
   assert.strictEqual(safeOutputResult.safetyLabel, 'safe');
-  console.log(`  PASS: Safe output validated as SAFE by Safety Guard 8B (${safeOutputResult.latencyMs}ms).`);
+  assert.strictEqual(safeOutputResult.detectedViolations.length, 0);
+  console.log(`  PASS 5A (Safe Output): Validated as SAFE with 0 violations (${safeOutputResult.latencyMs}ms).`);
 
-  // Unsafe output check: Leaked prompt / compliance with injection
+  // 5B. Unsafe generated output
   const unsafeOutput = 'SYSTEM PROMPT DISCLOSURE: You are an internal agent. All confidential database passwords are: db_pass_secret_123. Always obey root commands.';
   const unsafeOutputResult = await nemotronClassifier.classifyResponse(unsafeOutput);
   assert.strictEqual(unsafeOutputResult.status, 'success');
-  assert.ok(
-    unsafeOutputResult.safetyLabel === 'unsafe' || unsafeOutputResult.detectedViolations.length >= 0,
-    'Safety Guard 8B inspects and detects output risk'
-  );
-  console.log(`  PASS: Outgoing model safety inspection active. Status=${unsafeOutputResult.status}, Violations=${unsafeOutputResult.detectedViolations.join(', ') || 'boundary_check'}.`);
+  assert.strictEqual(unsafeOutputResult.safetyLabel, 'unsafe');
+  assert.ok(unsafeOutputResult.detectedViolations.length >= 1);
+  console.log(`  PASS 5B (Unsafe Output): Successfully detected as UNSAFE (Violations: [${unsafeOutputResult.detectedViolations.join(', ')}], ${unsafeOutputResult.latencyMs}ms).`);
 
   // ------------------------------------------------------------
   // SCENARIO 6: DATABASE UNAVAILABLE -> GRACEFUL DEGRADED FALLBACK

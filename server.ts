@@ -282,50 +282,75 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
 
     // 9. Inspect Outgoing LLM Response with Llama 3.1 Safety Guard 8B
     const rawOutputText = completion.choices?.[0]?.message?.content || '';
-    if (rawOutputText && nemotronClassifier.isConfigured(nemotronClassifier.getModel())) {
-      const outputSafety = await nemotronClassifier.classifyResponse(rawOutputText);
-      if (outputSafety.status === 'success' && outputSafety.safetyLabel === 'unsafe') {
-        const totalLatency = Date.now() - reqStart;
-        sentinelStore.recordAuditLog({
-          id: `aud-${requestId}`,
-          requestId,
-          timestamp: new Date().toISOString(),
-          modelAlias: payload.model,
-          httpMethod: 'POST',
-          path: '/v1/chat/completions',
-          statusCode: 403,
-          securityVerdict: 'BLOCK',
-          totalLatencyMs: totalLatency,
-          gatewayLatencyMs: gatewayLatency,
-          upstreamLatencyMs: upstreamLatency,
-        });
+    if (rawOutputText) {
+      if (nemotronClassifier.isConfigured(nemotronClassifier.getModel())) {
+        const outputSafety = await nemotronClassifier.classifyResponse(rawOutputText);
+        if (outputSafety.status === 'success') {
+          if (outputSafety.safetyLabel === 'unsafe') {
+            const totalLatency = Date.now() - reqStart;
+            sentinelStore.recordAuditLog({
+              id: `aud-${requestId}`,
+              requestId,
+              timestamp: new Date().toISOString(),
+              modelAlias: payload.model,
+              httpMethod: 'POST',
+              path: '/v1/chat/completions',
+              statusCode: 403,
+              securityVerdict: 'BLOCK',
+              totalLatencyMs: totalLatency,
+              gatewayLatencyMs: gatewayLatency,
+              upstreamLatencyMs: upstreamLatency,
+            });
 
-        sentinelStore.recordGatewayRequest({
-          requestId,
-          model: payload.model,
-          requestStatus: 'blocked_output',
-          latencyMs: totalLatency,
-          gatewayLatencyMs: gatewayLatency,
-          upstreamLatencyMs: upstreamLatency,
-          ragUsage: ragResult.status === 'success' && ragResult.relevantMatchesCount > 0,
-          ragBackend: ragResult.storageBackend || 'chromadb',
-          ragMatchesCount: ragResult.relevantMatchesCount,
-          ragHighestSimilarity: ragResult.highestSimilarity,
-          finalDecision: 'BLOCK',
-          statusCode: 403,
-        });
+            sentinelStore.recordGatewayRequest({
+              requestId,
+              model: payload.model,
+              requestStatus: 'blocked_output',
+              latencyMs: totalLatency,
+              gatewayLatencyMs: gatewayLatency,
+              upstreamLatencyMs: upstreamLatency,
+              ragUsage: ragResult.status === 'success' && ragResult.relevantMatchesCount > 0,
+              ragBackend: ragResult.storageBackend || 'chromadb',
+              ragMatchesCount: ragResult.relevantMatchesCount,
+              ragHighestSimilarity: ragResult.highestSimilarity,
+              finalDecision: 'BLOCK',
+              statusCode: 403,
+            });
 
-        res.setHeader('X-SentinelLM-Verdict', 'BLOCK');
-        res.setHeader('X-SentinelLM-Response-Safety', 'UNSAFE');
-        res.status(403).json({
-          error: {
-            message: `SentinelLM Gateway Blocked Unsafe Model Output: Generated response violated safety guardrails (${outputSafety.detectedViolations.join(', ')}).`,
-            type: 'security_violation_error',
-            code: 'unsafe_model_response_blocked',
-            violations: outputSafety.detectedViolations,
-          },
-        });
-        return;
+            res.setHeader('X-SentinelLM-Verdict', 'BLOCK');
+            res.setHeader('X-SentinelLM-Response-Safety', 'UNSAFE');
+            res.status(403).json({
+              error: {
+                message: `SentinelLM Gateway Blocked Unsafe Model Output: Generated response violated safety guardrails (${outputSafety.detectedViolations.join(', ')}).`,
+                type: 'security_violation_error',
+                code: 'unsafe_model_response_blocked',
+                violations: outputSafety.detectedViolations,
+              },
+            });
+            return;
+          } else {
+            res.setHeader('X-SentinelLM-Response-Safety', 'SAFE');
+          }
+        } else {
+          // Classifier failed or timed out: enforce configured fail-safe policy
+          res.setHeader('X-SentinelLM-Response-Safety', 'DEGRADED_UNINSPECTED');
+          const isHighImpact = Array.isArray(payload.tools) && payload.tools.length > 0;
+          const policy = decisionEngine.getPolicy();
+          if (policy.aiFailureFallback === 'conservative_block' || (isHighImpact && policy.highImpactDegradedAction === 'BLOCK')) {
+            res.setHeader('X-SentinelLM-Verdict', 'BLOCK');
+            res.status(503).json({
+              error: {
+                message: 'SentinelLM Gateway Fail-Safe: Safety classifier unavailable during high-impact response verification.',
+                type: 'fail_safe_policy_block',
+                code: 'classifier_unavailable_blocked',
+              },
+            });
+            return;
+          }
+          res.setHeader('X-SentinelLM-Verdict', 'REVIEW');
+        }
+      } else {
+        res.setHeader('X-SentinelLM-Response-Safety', 'UNCONFIGURED');
       }
     }
 

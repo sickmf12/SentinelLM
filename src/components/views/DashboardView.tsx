@@ -218,70 +218,62 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
-          {/* Provider Routing & Model Aliases */}
+          {/* Active Production Providers & Model Routing */}
           <div className="rounded-xl p-5 bg-[#111928] border border-gray-800 space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-bold text-white">Upstream Provider Routing</h3>
-                <p className="text-xs text-gray-400">Model aliases routed through SentinelLM security inspection</p>
+                <h3 className="text-sm font-bold text-white">Active Production Model Routing</h3>
+                <p className="text-xs text-gray-400">Validated production models operating with dedicated encrypted NVIDIA credentials</p>
               </div>
               <button
                 onClick={() => onNavigate('providers')}
                 className="text-xs text-[#76B900] hover:underline flex items-center space-x-1"
               >
-                <span>Manage</span>
+                <span>Manage Providers</span>
                 <ArrowUpRight className="w-3 h-3" />
               </button>
             </div>
 
+            {/* ONLY Active Production Models Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-              {/* nvidia-chat */}
-              <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1.5">
+              {/* nvidia-chat (Active Production Generator) */}
+              <div className="p-3.5 rounded-lg bg-[#0B101B] border border-emerald-900/60 space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold text-white">nvidia-chat</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded border font-mono text-emerald-400 bg-emerald-950 border-emerald-800">
-                    NVIDIA Lightning (Primary)
+                  <span className="text-[10px] px-2 py-0.5 rounded font-mono font-bold text-emerald-300 bg-emerald-950 border border-emerald-700">
+                    ● ACTIVE PRODUCTION
                   </span>
                 </div>
-                <div className="text-[11px] text-gray-400 font-mono">Target: nvidia/nemotron-3.5-lightning-30b-a3b</div>
-                <div className="text-[10px] text-[#76B900]">Primary Generation Model</div>
+                <div className="text-[11px] text-gray-300 font-mono">Target: nvidia/nemotron-3.5-lightning-30b-a3b</div>
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-[#76B900] font-semibold">Primary Generation Model</span>
+                  <span className="text-gray-400 font-mono">Dedicated Key: Active</span>
+                </div>
               </div>
 
-              {/* nvidia-safety-guard */}
-              <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1.5">
+              {/* nvidia-safety-guard (Active Production Classifier) */}
+              <div className="p-3.5 rounded-lg bg-[#0B101B] border border-cyan-900/60 space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold text-white">nvidia-safety-guard</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded border font-mono text-cyan-400 bg-cyan-950 border-cyan-800">
-                    Safety Guard 8B
+                  <span className="text-[10px] px-2 py-0.5 rounded font-mono font-bold text-cyan-300 bg-cyan-950 border border-cyan-700">
+                    ● ACTIVE PRODUCTION
                   </span>
                 </div>
-                <div className="text-[11px] text-gray-400 font-mono">Target: nvidia/llama-3.1-nemotron-safety-guard-8b-v3</div>
-                <div className="text-[10px] text-cyan-400">Primary AI Safety Classifier</div>
+                <div className="text-[11px] text-gray-300 font-mono">Target: nvidia/llama-3.1-nemotron-safety-guard-8b-v3</div>
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-cyan-400 font-semibold">Primary AI Safety Classifier</span>
+                  <span className="text-gray-400 font-mono">Dedicated Key: Active</span>
+                </div>
               </div>
+            </div>
 
-              {/* nvidia-nemotron-70b */}
-              <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-white">nvidia-nemotron-70b</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded border font-mono text-purple-400 bg-purple-950 border-purple-800">
-                    NVIDIA NIM
-                  </span>
-                </div>
-                <div className="text-[11px] text-gray-400 font-mono">Target: nvidia/llama-3.1-nemotron-70b-instruct</div>
-                <div className="text-[10px] text-purple-400">Advanced Reasoning Model</div>
-              </div>
-
-              {/* dev-gemini */}
-              <div className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-white">dev-gemini</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded border font-mono text-amber-400 bg-amber-950 border-amber-800">
-                    Google AI Studio
-                  </span>
-                </div>
-                <div className="text-[11px] text-gray-400 font-mono">Target: gemini-2.5-flash</div>
-                <div className="text-[10px] text-gray-400">Development Environment Only</div>
-              </div>
+            {/* Inactive / Dev Environments Notice */}
+            <div className="p-2.5 rounded-lg bg-black/40 border border-gray-800/80 flex flex-col sm:flex-row items-start sm:items-center justify-between text-[11px] text-gray-400 gap-1.5">
+              <span className="text-gray-400 font-sans">
+                <span className="text-amber-400 font-semibold uppercase tracking-wider text-[10px] mr-1.5">[INACTIVE / DEV ONLY]:</span>
+                <code className="text-gray-300 font-mono">nvidia-nemotron-70b</code> (unconfigured alias) and <code className="text-gray-300 font-mono">dev-gemini</code> (Google AI Studio dev environment) are not active production providers.
+              </span>
+              <span className="text-[10px] text-gray-500 font-mono shrink-0">Filtered from Active Traffic</span>
             </div>
           </div>
 
