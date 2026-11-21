@@ -61,6 +61,18 @@ export type NemotronErrorCategory =
   | 'timeout'
   | 'parse_error';
 
+export interface SingleClassifierResult {
+  model: string;
+  status: 'success' | 'failure' | 'skipped';
+  safetyLabel: 'safe' | 'unsafe' | 'unconfigured' | 'unknown';
+  detectedViolations: string[];
+  httpStatus?: number;
+  errorCategory?: NemotronErrorCategory;
+  errorMessage?: string;
+  latencyMs: number;
+  rawResponse?: string;
+}
+
 export interface NemotronSafetyResult {
   status: 'success' | 'failure' | 'skipped';
   safetyLabel: 'safe' | 'unsafe' | 'unconfigured' | 'unknown';
@@ -71,6 +83,10 @@ export interface NemotronSafetyResult {
   latencyMs: number;
   rawResponse?: string;
   model?: string;
+  classifiers?: {
+    contentSafety?: SingleClassifierResult;
+    safetyGuard8b?: SingleClassifierResult;
+  };
 }
 
 export interface RagIntelligenceMatch {

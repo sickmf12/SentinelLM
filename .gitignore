@@ -16,4 +16,6 @@ uploads/
 tmp/
 chroma_db_data/
 database/api_keys_store.json
+database/.master_key
+*.key
 

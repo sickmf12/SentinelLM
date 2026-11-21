@@ -13,9 +13,32 @@ function sha256(input: string): string {
   return crypto.createHash('sha256').update(input).digest('hex');
 }
 
+const MASTER_KEY_FILE_PATH = path.resolve(__dirname, '../../database/.master_key');
+
 function getStorageMasterKey(): Buffer {
-  const secret = process.env.SENTINEL_STORAGE_KEY || process.env.SENTINEL_GATEWAY_API_KEY || 'sentinellm_storage_master_encryption_key_seed';
-  return crypto.createHash('sha256').update(secret).digest();
+  if (process.env.SENTINEL_STORAGE_KEY && process.env.SENTINEL_STORAGE_KEY.trim()) {
+    return crypto.createHash('sha256').update(process.env.SENTINEL_STORAGE_KEY.trim()).digest();
+  }
+  if (process.env.SENTINEL_GATEWAY_API_KEY && process.env.SENTINEL_GATEWAY_API_KEY.trim()) {
+    return crypto.createHash('sha256').update(process.env.SENTINEL_GATEWAY_API_KEY.trim()).digest();
+  }
+  try {
+    if (fs.existsSync(MASTER_KEY_FILE_PATH)) {
+      const existing = fs.readFileSync(MASTER_KEY_FILE_PATH, 'utf-8').trim();
+      if (existing) {
+        return crypto.createHash('sha256').update(existing).digest();
+      }
+    }
+    const dir = path.dirname(MASTER_KEY_FILE_PATH);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(MASTER_KEY_FILE_PATH, generated, { encoding: 'utf-8', mode: 0o600 });
+    return crypto.createHash('sha256').update(generated).digest();
+  } catch {
+    return crypto.createHash('sha256').update('sentinellm_storage_master_encryption_key_seed').digest();
+  }
 }
 
 function encryptStoragePayload(data: string): string {
