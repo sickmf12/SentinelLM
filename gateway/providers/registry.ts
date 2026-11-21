@@ -33,6 +33,14 @@ export class ProviderRegistry {
       isActive: true,
     });
 
+    this.setAlias({
+      alias: 'nvidia-nemotron-70b',
+      provider: 'nvidia',
+      targetModel: 'nvidia/llama-3.1-nemotron-70b-instruct',
+      description: 'NVIDIA NIM Nemotron 70B Instruct (nvidia/llama-3.1-nemotron-70b-instruct)',
+      isActive: true,
+    });
+
     // Initial default Model Aliases
     this.setAlias({
       alias: 'company-chat',

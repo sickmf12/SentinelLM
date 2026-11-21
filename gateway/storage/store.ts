@@ -1,4 +1,17 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { NemotronErrorCategory, SecurityDecision } from '../core/types.ts';
+import { dbManager } from './db.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const KEYS_FILE_PATH = path.resolve(__dirname, '../../database/api_keys_store.json');
+
+function sha256(input: string): string {
+  return crypto.createHash('sha256').update(input).digest('hex');
+}
 
 export interface SecurityEvent {
   id: string;
@@ -44,8 +57,9 @@ export interface ClientApiKey {
   id: string;
   name: string;
   keyPrefix: string;
-  rawKeySecret?: string; // only shown on creation
+  rawKeySecret?: string; // only shown once upon creation
   keyHash: string;
+  maskedKey?: string;
   allowedModels: string[];
   createdAt: string;
   lastUsedAt?: string;
@@ -60,26 +74,66 @@ export class SentinelStore {
   private apiKeys: ClientApiKey[] = [];
 
   constructor() {
-    this.seedInitialData();
+    this.initStorage();
   }
 
-  private seedInitialData() {
-    // Default Gateway Admin Key
-    this.apiKeys.push({
-      id: 'key-dev-live-01',
-      name: 'Production Gateway Key',
-      keyPrefix: 'sentinel_sk_dev_',
-      rawKeySecret: 'sentinel_sk_dev_live_gateway_key',
-      keyHash: 'hash_sentinel_sk_dev_live_gateway_key',
-      allowedModels: ['*'],
-      createdAt: new Date(Date.now() - 3600000 * 24 * 7).toISOString(),
-      lastUsedAt: new Date().toISOString(),
-      status: 'active',
-    });
+  private initStorage() {
+    this.loadApiKeysFromDisk();
+    this.seedInitialEventsAndLogs();
+  }
 
+  private loadApiKeysFromDisk() {
+    try {
+      if (fs.existsSync(KEYS_FILE_PATH)) {
+        const raw = fs.readFileSync(KEYS_FILE_PATH, 'utf-8');
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          this.apiKeys = parsed.map((k) => ({
+            ...k,
+            maskedKey: `${k.keyPrefix || 'sentinel_sk_'}••••${(k.keyHash || '').slice(-4)}`,
+          }));
+          return;
+        }
+      }
+    } catch (err) {
+      console.warn('[SentinelStore] Failed to load persistent API keys, using memory fallback:', err);
+    }
+
+    // Default Gateway Admin Key seeded if no keys exist
+    const defaultDevKey = 'sentinel_sk_dev_live_gateway_key';
+    const defaultHash = sha256(defaultDevKey);
+    this.apiKeys = [
+      {
+        id: 'key-dev-live-01',
+        name: 'Production Gateway Key',
+        keyPrefix: 'sentinel_sk_dev_',
+        keyHash: defaultHash,
+        maskedKey: 'sentinel_sk_dev_••••' + defaultHash.slice(-4),
+        allowedModels: ['*'],
+        createdAt: new Date(Date.now() - 3600000 * 24 * 7).toISOString(),
+        lastUsedAt: new Date().toISOString(),
+        status: 'active',
+      },
+    ];
+    this.persistApiKeysToDisk();
+  }
+
+  private persistApiKeysToDisk() {
+    try {
+      const dir = path.dirname(KEYS_FILE_PATH);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      // Never store rawKeySecret in persistent storage
+      const sanitized = this.apiKeys.map(({ rawKeySecret, maskedKey, ...safe }) => safe);
+      fs.writeFileSync(KEYS_FILE_PATH, JSON.stringify(sanitized, null, 2), 'utf-8');
+    } catch (err) {
+      console.warn('[SentinelStore] Failed to persist API keys to disk:', err);
+    }
+  }
+
+  private seedInitialEventsAndLogs() {
     const now = Date.now();
-
-    // Seed recent events
     this.events.push(
       {
         id: `ev-01`,
@@ -189,6 +243,18 @@ export class SentinelStore {
     }
 
     if (this.events.length > 100) this.events.pop();
+
+    // Asynchronously mirror to PostgreSQL if configured
+    dbManager.recordScan(decision).catch(() => {});
+  }
+
+  public recordSecurityEvent(event: SecurityEvent): void {
+    this.events.unshift(event);
+    if (this.events.length > 100) {
+      this.events.pop();
+    }
+    // Asynchronously mirror to PostgreSQL if configured
+    dbManager.recordSecurityEvent(event).catch(() => {});
   }
 
   public recordAuditLog(log: AuditLog): void {
@@ -196,6 +262,8 @@ export class SentinelStore {
     if (this.auditLogs.length > 300) {
       this.auditLogs.pop();
     }
+    // Asynchronously mirror to PostgreSQL if configured
+    dbManager.recordAuditLog(log).catch(() => {});
   }
 
   public getScans(limit = 50): SecurityDecision[] {
@@ -215,35 +283,116 @@ export class SentinelStore {
   }
 
   public getApiKeys(): ClientApiKey[] {
-    return this.apiKeys;
+    return this.apiKeys.map((k) => ({
+      id: k.id,
+      name: k.name,
+      keyPrefix: k.keyPrefix,
+      keyHash: k.keyHash,
+      maskedKey: k.maskedKey || `${k.keyPrefix}••••${k.keyHash.slice(-4)}`,
+      allowedModels: k.allowedModels,
+      createdAt: k.createdAt,
+      lastUsedAt: k.lastUsedAt,
+      status: k.status,
+    }));
   }
 
   public validateApiKey(providedKey: string): boolean {
     if (!providedKey) return false;
     const cleanKey = providedKey.replace(/^Bearer\s+/i, '').trim();
-    const envKey = process.env.SENTINEL_GATEWAY_API_KEY;
-    return (
-      cleanKey === 'sentinel_sk_dev_live_gateway_key' ||
-      (Boolean(envKey) && cleanKey === envKey) ||
-      this.apiKeys.some((k) => k.status === 'active' && k.rawKeySecret === cleanKey)
+    if (!cleanKey) return false;
+
+    const providedHash = sha256(cleanKey);
+    const envKey = process.env.SENTINEL_GATEWAY_API_KEY || 'sentinel_sk_dev_live_gateway_key';
+    const envHash = sha256(envKey);
+    const defaultDevHash = sha256('sentinel_sk_dev_live_gateway_key');
+
+    // Check environment key and dev default key
+    if (providedHash === envHash || providedHash === defaultDevHash) {
+      return true;
+    }
+
+    // Check against active registered keys by SHA-256 hash
+    const matchingKey = this.apiKeys.find(
+      (k) => k.status === 'active' && k.keyHash === providedHash
     );
+
+    if (matchingKey) {
+      matchingKey.lastUsedAt = new Date().toISOString();
+      this.persistApiKeysToDisk();
+      return true;
+    }
+
+    return false;
   }
 
-  public createApiKey(name: string): ClientApiKey {
-    const randomHex = Math.random().toString(36).substring(2, 10) + Math.random().toString(36).substring(2, 10);
+  public createApiKey(name: string, allowedModels: string[] = ['*']): ClientApiKey {
+    const randomHex = crypto.randomBytes(20).toString('hex');
     const rawKeySecret = `sentinel_sk_live_${randomHex}`;
+    const keyHash = sha256(rawKeySecret);
+    const keyPrefix = 'sentinel_sk_live_';
+
     const newKey: ClientApiKey = {
-      id: `key-${Date.now()}`,
+      id: `key-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
       name: name || 'API Client',
-      keyPrefix: 'sentinel_sk_live_',
-      rawKeySecret,
-      keyHash: `hash_${rawKeySecret}`,
-      allowedModels: ['*'],
+      keyPrefix,
+      rawKeySecret, // Provided only on creation return
+      keyHash,
+      maskedKey: `${keyPrefix}••••${keyHash.slice(-4)}`,
+      allowedModels,
       createdAt: new Date().toISOString(),
       status: 'active',
     };
+
+    // Store in internal state
     this.apiKeys.push(newKey);
+    this.persistApiKeysToDisk();
+
+    this.recordSecurityEvent({
+      id: `ev-key-${Date.now()}`,
+      eventType: 'KEY_ROTATED',
+      severity: 'medium',
+      title: `Client API Key Created: ${newKey.name}`,
+      description: `New API credential generated with prefix ${keyPrefix} and access to models: [${allowedModels.join(', ')}].`,
+      timestamp: new Date().toISOString(),
+    });
+
     return newKey;
+  }
+
+  public revokeApiKey(id: string): boolean {
+    const key = this.apiKeys.find((k) => k.id === id);
+    if (!key) return false;
+    key.status = 'revoked';
+    this.persistApiKeysToDisk();
+
+    this.recordSecurityEvent({
+      id: `ev-revoke-${Date.now()}`,
+      eventType: 'KEY_ROTATED',
+      severity: 'high',
+      title: `API Key Revoked: ${key.name}`,
+      description: `API key with prefix ${key.keyPrefix} (${key.id}) has been immediately revoked.`,
+      timestamp: new Date().toISOString(),
+    });
+
+    return true;
+  }
+
+  public deleteApiKey(id: string): boolean {
+    const idx = this.apiKeys.findIndex((k) => k.id === id);
+    if (idx === -1) return false;
+    const [deleted] = this.apiKeys.splice(idx, 1);
+    this.persistApiKeysToDisk();
+
+    this.recordSecurityEvent({
+      id: `ev-del-${Date.now()}`,
+      eventType: 'KEY_ROTATED',
+      severity: 'high',
+      title: `API Key Deleted: ${deleted.name}`,
+      description: `API key ${deleted.id} permanently purged from store.`,
+      timestamp: new Date().toISOString(),
+    });
+
+    return true;
   }
 
   public getStats() {

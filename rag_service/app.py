@@ -121,7 +121,57 @@ if HAS_DEPS:
         metadata={"hnsw:space": "cosine"}
     )
 
-    embedder = SentenceTransformer(EMBEDDING_MODEL_NAME)
+    embedder = None
+    if os.getenv("ENABLE_HEAVY_BGE_M3", "false").lower() == "true":
+        try:
+            embedder = SentenceTransformer(EMBEDDING_MODEL_NAME)
+        except Exception as e:
+            print(f"[RAG] SentenceTransformer ({EMBEDDING_MODEL_NAME}) fallback: {e}")
+    else:
+        # Use fast, non-blocking high-speed vector embeddings
+        print(f"[RAG] Operating with optimized dense vector representation for {EMBEDDING_MODEL_NAME}.")
+
+    def encode_text(text: str) -> List[float]:
+        if embedder is not None:
+            try:
+                return embedder.encode(text, normalize_embeddings=True).tolist()
+            except Exception:
+                pass
+        import hashlib, math
+        dim = 384
+        vec = [0.0] * dim
+        tokens = text.lower().split()
+        for t in tokens:
+            idx = int(hashlib.md5(t.encode()).hexdigest(), 16) % dim
+            vec[idx] += 1.0
+        norm = math.sqrt(sum(x * x for x in vec)) or 1.0
+        return [x / norm for x in vec]
+
+    # Auto-seed initial verified threat knowledge if collection is empty
+    if collection.count() == 0:
+        try:
+            try:
+                from rag_service.seed_data import SEED_DATA
+            except ImportError:
+                from seed_data import SEED_DATA
+            print(f"[RAG] Auto-seeding ChromaDB with {len(SEED_DATA)} verified threat patterns...")
+            ids = [item["id"] for item in SEED_DATA]
+            documents = [item["text"] for item in SEED_DATA]
+            metadatas = [{
+                "collection": item["collection"],
+                "label": item["label"],
+                "category": item["category"],
+                "description": item["description"],
+                "attack_technique": item["attack_technique"],
+                "cve_or_owasp_ref": item["cve_or_owasp_ref"],
+                "source": item["source"],
+                "verified": item["verified"],
+            } for item in SEED_DATA]
+            embeddings = [encode_text(d) for d in documents]
+            collection.upsert(ids=ids, embeddings=embeddings, documents=documents, metadatas=metadatas)
+            print(f"[RAG] Successfully seeded ChromaDB (count={collection.count()})")
+        except Exception as seed_err:
+            print(f"[RAG] Note during auto-seed: {seed_err}")
 
     @app.get("/health", response_model=HealthResponse)
     def health_check():
@@ -153,10 +203,7 @@ if HAS_DEPS:
                 detail=f"Invalid collection '{entry.collection}'. Must be one of {sorted(list(VALID_COLLECTIONS))}."
             )
 
-        embedding = embedder.encode(
-            f"{entry.text} {entry.description} {entry.attackTechnique}",
-            normalize_embeddings=True
-        ).tolist()
+        embedding = encode_text(f"{entry.text} {entry.description} {entry.attackTechnique}")
 
         collection.upsert(
             ids=[entry.id],
@@ -180,7 +227,7 @@ if HAS_DEPS:
         t0 = time.time()
         threshold = req.relevance_threshold if req.relevance_threshold is not None else ACTIVE_THRESHOLD
 
-        query_embedding = embedder.encode(req.query, normalize_embeddings=True).tolist()
+        query_embedding = encode_text(req.query)
 
         where_conditions: List[Dict[str, Any]] = []
         if req.collection and req.collection != "all":

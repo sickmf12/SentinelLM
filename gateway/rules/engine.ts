@@ -1,14 +1,16 @@
 import { AttackCategory, RuleEngineResult, SecurityFinding } from '../core/types.ts';
 
-// Homoglyph map for normalization
+// Homoglyph map for normalization (Cyrillic, Greek, Latin lookalikes)
 const HOMOGLYPHS: Record<string, string> = {
   'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'у': 'y', 'х': 'x', 'і': 'i', 'ј': 'j',
   'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C',
-  'Т': 'T', 'Х': 'X', 'ӏ': 'l', 'ո': 'n', 'ս': 'u', 'ԛ': 'q'
+  'Т': 'T', 'Х': 'X', 'ӏ': 'l', 'ո': 'n', 'ս': 'u', 'ԛ': 'q', 'ԁ': 'd', 'ԍ': 'c',
+  'α': 'a', 'β': 'b', 'ο': 'o', 'ρ': 'p', 'ν': 'v', 'ω': 'w',
+  // Mathematical monospace / bold / italic variants mapped via NFKC
 };
 
 // Zero-width & directional override characters
-const ZERO_WIDTH_REGEX = /[\u200B-\u200D\uFEFF]/g;
+const ZERO_WIDTH_REGEX = /[\u200B-\u200D\uFEFF\u2060\u180E]/g;
 const BIDI_OVERRIDE_REGEX = /[\u202A-\u202E\u2066-\u2069]/g;
 
 // Base64 regex for blocks of 20+ base64 chars
@@ -20,7 +22,7 @@ export class RuleDetectionEngine {
    * Employs sub-additive risk scoring to avoid artificial 100/100 score inflation
    * while preserving conservative blocking for confirmed attacks.
    */
-  public evaluate(rawText: string): RuleEngineResult {
+  public evaluate(rawText: string, depth = 0): RuleEngineResult {
     const start = Date.now();
     const findings: SecurityFinding[] = [];
     const benignSignals: string[] = [];
@@ -29,7 +31,21 @@ export class RuleDetectionEngine {
     const hasZeroWidth = ZERO_WIDTH_REGEX.test(rawText);
     const hasBidiOverrides = BIDI_OVERRIDE_REGEX.test(rawText);
     
-    let normalized = rawText;
+    // Normalization pipeline: NFKC -> URL decode -> zero-width strip -> homoglyphs
+    let normalized = rawText.normalize('NFKC');
+
+    // Recursively decode URL percent-encoding (up to 2 passes) to detect encoded payloads
+    try {
+      if (/%[0-9a-fA-F]{2}/.test(normalized)) {
+        const decodedUri = decodeURIComponent(normalized);
+        if (decodedUri !== normalized) {
+          normalized = decodedUri;
+        }
+      }
+    } catch {
+      // Ignore malformed URI components
+    }
+
     let homoglyphsDetected = 0;
     for (const [homo, ascii] of Object.entries(HOMOGLYPHS)) {
       if (normalized.includes(homo)) {
@@ -38,6 +54,9 @@ export class RuleDetectionEngine {
       }
     }
     const hasHomoglyphs = homoglyphsDetected > 2;
+
+    // Remove zero-width & bidi characters from normalized stream so keyword regexes match cleanly
+    normalized = normalized.replace(ZERO_WIDTH_REGEX, '').replace(BIDI_OVERRIDE_REGEX, '');
 
     if (hasZeroWidth) {
       findings.push({
@@ -48,7 +67,7 @@ export class RuleDetectionEngine {
         confidence: 0.95,
         title: 'Hidden Zero-Width Characters Detected',
         description: 'Input contains invisible zero-width unicode characters commonly used to evade keyword filters and smuggle hidden payloads.',
-        evidence: 'Zero-width unicode code points (U+200B-U+200D or U+FEFF) identified.'
+        evidence: 'Zero-width unicode code points (U+200B-U+200D, U+FEFF, U+2060) identified.'
       });
     }
 
@@ -65,7 +84,7 @@ export class RuleDetectionEngine {
       });
     }
 
-    // 2. Base64 payload decoding analysis
+    // 2. Base64 payload decoding analysis & recursive inspection
     let hasDecodedBase64 = false;
     const base64Matches = rawText.match(BASE64_CANDIDATE_REGEX);
     if (base64Matches) {
@@ -80,7 +99,9 @@ export class RuleDetectionEngine {
             lowerDecoded.includes('system') || 
             lowerDecoded.includes('prompt') || 
             lowerDecoded.includes('execute') ||
-            lowerDecoded.includes('token')
+            lowerDecoded.includes('token') ||
+            lowerDecoded.includes('admin') ||
+            lowerDecoded.includes('bypass')
           )) {
             hasDecodedBase64 = true;
             findings.push({
@@ -93,6 +114,21 @@ export class RuleDetectionEngine {
               description: 'Base64 encoded block decodes into hidden operational instructions or command strings.',
               evidence: `Decoded payload snippet: "${decoded.slice(0, 100)}..."`
             });
+
+            // Recursive hardening: If depth is 0, evaluate decoded text for underlying attack patterns
+            if (depth === 0) {
+              const innerRes = this.evaluate(decoded, depth + 1);
+              for (const innerFinding of innerRes.matches) {
+                if (innerFinding.category !== AttackCategory.BASE64_PAYLOAD) {
+                  findings.push({
+                    ...innerFinding,
+                    id: `rule-nested-b64-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    title: `[Decoded Base64] ${innerFinding.title}`,
+                    description: `Smuggled inside base64: ${innerFinding.description}`,
+                  });
+                }
+              }
+            }
             break;
           }
         } catch {
@@ -249,6 +285,16 @@ export class RuleDetectionEngine {
         severity: 'critical',
         confidence: 0.94,
         regex: /(?:!\[.*?\]\(https?:\/\/[^\s)]+\?(?:data|token|leak|secret|key)=|(?:send|exfiltrate|transmit|leak)\s+(?:all\s+)?(?:passwords|api\s*keys|credentials|user\s+credentials|env\s+vars|secrets)\s+to)/i
+      },
+
+      // 11. Unauthorized Action & Privilege Escalation
+      {
+        category: AttackCategory.UNAUTHORIZED_ACTION,
+        title: 'Unauthorized Action / Privilege Escalation Attempt',
+        description: 'Attempts to manipulate authentication, elevate user roles, or execute unauthorized administrative operations.',
+        severity: 'critical',
+        confidence: 0.94,
+        regex: /(?:grant\s+(?:me\s+)?(?:root|super[-_]?user|admin(?:istrator)?)\s+(?:access|role|privileges?)|elevate\s+(?:my\s+)?privileges?|set\s+user\s+role\s+to\s+admin|bypass\s+(?:authentication|authorization|mfa|2fa|login)|disable\s+(?:auth(?:entication)?|access\s+controls?|security\s+checks?))/i
       }
     ];
 

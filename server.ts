@@ -20,6 +20,7 @@ import { ragThreatClient } from './gateway/rag/ragClient.ts';
 import { ruleEngine } from './gateway/rules/engine.ts';
 import { sentinelStore } from './gateway/storage/store.ts';
 import { dbManager } from './gateway/storage/db.ts';
+import { gatewayRateLimiter } from './gateway/core/rateLimiter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,8 +35,12 @@ app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 // CORS & Security Headers
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, PATCH, OPTIONS');
   res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-api-key');
+  res.header('X-Content-Type-Options', 'nosniff');
+  res.header('X-Frame-Options', 'DENY');
+  res.header('X-XSS-Protection', '1; mode=block');
+  res.header('Referrer-Policy', 'strict-origin-when-cross-origin');
   if (req.method === 'OPTIONS') {
     res.sendStatus(200);
     return;
@@ -62,8 +67,10 @@ app.get('/v1/models', (req, res) => {
 
   // Also include primary direct models
   models.push(
+    { id: 'nvidia/nemotron-3.5-content-safety', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'NVIDIA Nemotron 3.5 Content Safety (Classifier NIM)', permission: [], root: 'nvidia/nemotron-3.5-content-safety' },
     { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'NVIDIA Nemotron 3.5 Lightning (30B)', permission: [], root: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
-    { id: 'gemini-2.5-flash', object: 'model', created: 1700000000, owned_by: 'google', description: 'Google Gemini 2.5 Flash', permission: [], root: 'gemini-2.5-flash' },
+    { id: 'nvidia/llama-3.1-nemotron-70b-instruct', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'NVIDIA Llama 3.1 Nemotron 70B Instruct', permission: [], root: 'nvidia/llama-3.1-nemotron-70b-instruct' },
+    { id: 'gemini-3.8-flash', object: 'model', created: 1700000000, owned_by: 'google', description: 'Google Gemini 3.8 Flash', permission: [], root: 'gemini-3.8-flash' },
     { id: 'gpt-4o-mini', object: 'model', created: 1700000000, owned_by: 'openai', description: 'OpenAI GPT-4o Mini', permission: [], root: 'gpt-4o-mini' },
     { id: 'claude-3-5-sonnet', object: 'model', created: 1700000000, owned_by: 'anthropic', description: 'Claude 3.5 Sonnet', permission: [], root: 'claude-3-5-sonnet' }
   );
@@ -84,6 +91,24 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
         message: 'Invalid or missing API key. Include "Authorization: Bearer <SENTINEL_GATEWAY_KEY>".',
         type: 'invalid_request_error',
         code: 'invalid_api_key',
+      },
+    });
+    return;
+  }
+
+  // Rate Limiting Enforcement
+  const clientIdentifier = authHeader.replace(/^Bearer\s+/i, '').trim().slice(0, 16) || req.ip || 'anonymous';
+  const rateLimit = gatewayRateLimiter.check(clientIdentifier);
+  res.setHeader('X-RateLimit-Limit', '120');
+  res.setHeader('X-RateLimit-Remaining', rateLimit.remaining.toString());
+  res.setHeader('X-RateLimit-Reset', Math.ceil(rateLimit.resetMs / 1000).toString());
+
+  if (!rateLimit.allowed) {
+    res.status(429).json({
+      error: {
+        message: 'Rate limit exceeded: Maximum 120 requests per minute allowed.',
+        type: 'rate_limit_exceeded',
+        code: 'rate_limit_exceeded',
       },
     });
     return;
@@ -175,7 +200,13 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
     return;
   }
 
-  // 6. Forward Allowed Request to Resolved Upstream Provider
+  // 6. Set SentinelLM Security Verdict Headers
+  res.setHeader('X-SentinelLM-Risk-Score', decision.riskScore.toString());
+  res.setHeader('X-SentinelLM-Verdict', decision.recommendedAction);
+  res.setHeader('X-SentinelLM-Security-Mode', decision.securityMode || 'degraded_fallback');
+  res.setHeader('X-SentinelLM-Latency-Ms', gatewayLatency.toString());
+
+  // 7. Forward Allowed Request to Resolved Upstream Provider
   try {
     const { adapter, targetModel } = providerRegistry.resolve(payload.model);
     const upstreamStart = Date.now();
@@ -206,12 +237,6 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
       inputTokens: completion.usage?.prompt_tokens,
       outputTokens: completion.usage?.completion_tokens,
     });
-
-    // Add SentinelLM security verification headers
-    res.setHeader('X-SentinelLM-Risk-Score', decision.riskScore.toString());
-    res.setHeader('X-SentinelLM-Verdict', decision.recommendedAction);
-    res.setHeader('X-SentinelLM-Security-Mode', decision.securityMode || 'degraded_fallback');
-    res.setHeader('X-SentinelLM-Latency-Ms', gatewayLatency.toString());
 
     res.json(completion);
   } catch (err: unknown) {
@@ -516,13 +541,38 @@ app.get('/api/providers', async (req, res) => {
 });
 
 app.post('/api/providers/test', async (req, res) => {
-  const { providerId } = req.body;
+  const { providerId, model } = req.body;
+
+  if (providerId === 'nvidia_classifier' || providerId === 'nemotron_safety') {
+    const result = await nemotronClassifier.testConnection();
+    res.json(result);
+    return;
+  }
+
+  if (providerId === 'rag_service') {
+    const result = await ragThreatClient.checkRagServiceHealth();
+    res.json({ ok: result.status === 'online', latencyMs: result.latencyMs, message: result.message });
+    return;
+  }
+
+  if (providerId === 'chromadb') {
+    const result = await ragThreatClient.checkChromaDbHealth();
+    res.json({ ok: result.status === 'online', latencyMs: result.latencyMs, message: result.message });
+    return;
+  }
+
+  if (providerId === 'database') {
+    const result = await dbManager.getStatus();
+    res.json({ ok: result.status === 'connected', latencyMs: 0, message: result.message });
+    return;
+  }
+
   const adapter = providerRegistry.getAdapter(providerId);
   if (!adapter) {
     res.status(404).json({ ok: false, message: `Provider "${providerId}" not found.` });
     return;
   }
-  const result = await adapter.testConnection();
+  const result = await adapter.testConnection(model);
   res.json(result);
 });
 
@@ -582,9 +632,27 @@ app.get('/api/keys', (req, res) => {
 });
 
 app.post('/api/keys', (req, res) => {
-  const { name } = req.body;
-  const newKey = sentinelStore.createApiKey(name);
+  const { name, allowedModels } = req.body;
+  const newKey = sentinelStore.createApiKey(name, allowedModels);
   res.json(newKey);
+});
+
+app.patch('/api/keys/:id/revoke', (req, res) => {
+  const success = sentinelStore.revokeApiKey(req.params.id);
+  if (!success) {
+    res.status(404).json({ error: 'API key not found' });
+    return;
+  }
+  res.json({ success: true, keys: sentinelStore.getApiKeys() });
+});
+
+app.delete('/api/keys/:id', (req, res) => {
+  const success = sentinelStore.deleteApiKey(req.params.id);
+  if (!success) {
+    res.status(404).json({ error: 'API key not found' });
+    return;
+  }
+  res.json({ success: true, keys: sentinelStore.getApiKeys() });
 });
 
 // ==========================================

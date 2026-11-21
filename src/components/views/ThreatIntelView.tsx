@@ -33,6 +33,8 @@ export const ThreatIntelView: React.FC = () => {
   const [activeCollection, setActiveCollection] = useState<string>('all');
   const [loading, setLoading] = useState<boolean>(true);
   const [healthData, setHealthData] = useState<any>(null);
+  const [relevanceThreshold, setRelevanceThreshold] = useState<number>(0.55);
+  const [updatingThreshold, setUpdatingThreshold] = useState<boolean>(false);
 
   const collections = [
     { id: 'all', label: 'All Collections' },
@@ -63,11 +65,33 @@ export const ThreatIntelView: React.FC = () => {
       const data = await intelRes.json();
       const h = await hRes.json();
       setItems(data.items || []);
+      if (typeof data.relevanceThreshold === 'number') {
+        setRelevanceThreshold(data.relevanceThreshold);
+      }
       setHealthData(h);
     } catch {
       // ignore
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleUpdateThreshold = async (newVal: number) => {
+    setUpdatingThreshold(true);
+    try {
+      const res = await fetch('/api/threat-intel/threshold', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ threshold: newVal }),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        setRelevanceThreshold(d.relevanceThreshold);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setUpdatingThreshold(false);
     }
   };
 
@@ -156,6 +180,53 @@ export const ThreatIntelView: React.FC = () => {
           </p>
           <div className="text-[10px] text-gray-500">
             {healthData?.fallbackPolicy?.reason || 'Operating with zero-delay local threat vector engine.'}
+          </div>
+        </div>
+      </div>
+
+      {/* RAG Cosine Similarity Relevance Threshold Controller */}
+      <div className="p-3.5 rounded-xl bg-[#111928] border border-gray-800 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center space-x-2">
+            <Radio className="w-4 h-4 text-[#76B900]" />
+            <h3 className="text-xs font-bold text-white uppercase tracking-wider">
+              Semantic Relevance Matching Threshold
+            </h3>
+            <span className="text-[10px] bg-[#76B900]/20 text-[#76B900] border border-[#76B900]/30 px-2 py-0.5 rounded font-mono font-bold">
+              {(relevanceThreshold * 100).toFixed(0)}% ({relevanceThreshold.toFixed(2)})
+            </span>
+          </div>
+          <p className="text-[11px] text-gray-400">
+            Cosine similarity cutoff above which retrieved threat vectors confirm an active threat match for decision arbitration.
+          </p>
+        </div>
+
+        <div className="flex items-center space-x-3 w-full md:w-auto">
+          <input
+            type="range"
+            min="0.20"
+            max="0.90"
+            step="0.05"
+            value={relevanceThreshold}
+            disabled={updatingThreshold}
+            onChange={(e) => handleUpdateThreshold(parseFloat(e.target.value))}
+            className="w-full md:w-48 accent-[#76B900] cursor-pointer"
+          />
+          <div className="flex items-center space-x-1 shrink-0">
+            {[0.40, 0.55, 0.70].map((t) => (
+              <button
+                key={t}
+                onClick={() => handleUpdateThreshold(t)}
+                disabled={updatingThreshold}
+                className={`px-2 py-1 rounded text-[10px] font-mono border ${
+                  Math.abs(relevanceThreshold - t) < 0.01
+                    ? 'bg-[#76B900] text-black border-[#76B900] font-bold'
+                    : 'bg-[#0B101B] text-gray-400 border-gray-700 hover:text-white'
+                }`}
+              >
+                {(t * 100).toFixed(0)}%
+              </button>
+            ))}
           </div>
         </div>
       </div>

@@ -205,11 +205,12 @@ export const GatewayPlaygroundView: React.FC = () => {
             onChange={(e) => setModel(e.target.value)}
             className="w-full bg-[#0B101B] border border-gray-700 text-xs text-white rounded-lg p-2 focus:border-[#76B900] focus:outline-none font-mono"
           >
-            <option value="company-chat">company-chat (Google Gemini 2.5 Flash)</option>
-            <option value="nvidia-chat">nvidia-chat (NVIDIA NIM - Nemotron 3.5 Lightning)</option>
-            <option value="company-gemini">company-gemini (Google Gemini 2.5 Pro)</option>
+            <option value="company-chat">company-chat (Google Gemini 3.8 Flash)</option>
+            <option value="nvidia-chat">nvidia-chat (NVIDIA NIM - Nemotron 3.5 Lightning 30B)</option>
+            <option value="nvidia-nemotron-70b">nvidia-nemotron-70b (NVIDIA NIM - Llama 3.1 Nemotron 70B)</option>
+            <option value="company-gemini">company-gemini (Google Gemini 3.8 Flash)</option>
             <option value="company-gpt">company-gpt (OpenAI GPT-4o Mini)</option>
-            <option value="company-claude">company-claude (Anthropic Claude 3.5)</option>
+            <option value="company-claude">company-claude (Anthropic Claude 3.5 Sonnet)</option>
             <option value="local-llm">local-llm (OpenAI-Compatible Local Endpoint)</option>
           </select>
         </div>

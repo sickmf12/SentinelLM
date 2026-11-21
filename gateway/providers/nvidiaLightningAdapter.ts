@@ -30,12 +30,13 @@ export class NvidiaLightningAdapter implements ProviderAdapter {
   }
 
   /**
-   * Real connection and inference test against NVIDIA Nemotron 3.5 Lightning.
+   * Real connection and inference test against NVIDIA Nemotron models.
    * Does NOT report Online unless real successful HTTP 200 inference completes.
    */
-  public async testConnection(): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+  public async testConnection(model?: string): Promise<{ ok: boolean; latencyMs: number; message: string; model?: string }> {
+    const testModel = model || this.defaultModel;
     if (!this.isConfigured()) {
-      return { ok: false, latencyMs: 0, message: 'Not Configured: NVIDIA_API_KEY is missing from environment.' };
+      return { ok: false, latencyMs: 0, message: 'Not Configured: NVIDIA_API_KEY is missing from environment.', model: testModel };
     }
 
     const start = Date.now();
@@ -51,7 +52,7 @@ export class NvidiaLightningAdapter implements ProviderAdapter {
           Accept: 'application/json',
         },
         body: JSON.stringify({
-          model: this.defaultModel,
+          model: testModel,
           messages: [
             {
               role: 'user',
@@ -71,7 +72,8 @@ export class NvidiaLightningAdapter implements ProviderAdapter {
         return {
           ok: true,
           latencyMs,
-          message: `NVIDIA NIM Lightning online (${this.defaultModel}, ${latencyMs}ms).`,
+          message: `NVIDIA NIM online (${testModel}, ${latencyMs}ms).`,
+          model: testModel,
         };
       }
 
@@ -79,7 +81,8 @@ export class NvidiaLightningAdapter implements ProviderAdapter {
       return {
         ok: false,
         latencyMs,
-        message: `NVIDIA NIM returned HTTP ${status}.`,
+        message: `NVIDIA NIM returned HTTP ${status} for ${testModel}.`,
+        model: testModel,
       };
     } catch (err: unknown) {
       const latencyMs = Date.now() - start;
@@ -87,7 +90,8 @@ export class NvidiaLightningAdapter implements ProviderAdapter {
       return {
         ok: false,
         latencyMs,
-        message: `NVIDIA NIM connection failed: ${msg}`,
+        message: `NVIDIA NIM connection failed (${testModel}): ${msg}`,
+        model: testModel,
       };
     }
   }

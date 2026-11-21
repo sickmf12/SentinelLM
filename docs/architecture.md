@@ -28,18 +28,22 @@ graph TD
     PolicyCheck -->|NORMAL / ALLOW| Router[Provider Adapter Router]
     
     subgraph UpstreamProviders [Configured Upstream Providers]
+        Router -->|nvidia-chat| NvidiaLightning[NVIDIA Nemotron 3.5 Lightning 30B NIM]
+        Router -->|nvidia-nemotron-70b| NvidiaNemotron70B[NVIDIA Llama 3.1 Nemotron 70B NIM]
         Router -->|gemini-*| GeminiAdapter[Google Gemini Adapter]
         Router -->|gpt-*| OpenAIAdapter[OpenAI Adapter]
         Router -->|claude-*| ClaudeAdapter[Anthropic Claude Adapter]
         Router -->|custom-*| CompatibleAdapter[OpenAI-Compatible / Local Endpoint]
     end
     
-    GeminiAdapter --> OutInspect[Response & Tool Call Inspector]
+    NvidiaLightning --> OutInspect[Response & Tool Call Inspector]
+    NvidiaNemotron70B --> OutInspect
+    GeminiAdapter --> OutInspect
     OpenAIAdapter --> OutInspect
     ClaudeAdapter --> OutInspect
     CompatibleAdapter --> OutInspect
     
-    OutInspect --> AuditStore[(PostgreSQL / Audit Storage & Telemetry)]
+    OutInspect --> AuditStore[(PostgreSQL Dual-Mode / Disk Fallback Telemetry)]
     AuditStore --> ClientResponse[Sanitized Upstream Completion to Client]
 ```
 
@@ -105,3 +109,29 @@ See `database/schema.sql` for complete DDL tables:
 - `security_events`: High-priority incident feed and anomaly alerts
 - `audit_logs`: Gateway request/response telemetry and provider latency
 - `benchmark_runs`: Test Lab evaluation performance benchmarks
+
+---
+
+## 4. Multi-NVIDIA Architectural Separation
+
+SentinelLM enforces strict isolation between safety evaluation and upstream completion:
+
+1. **Safety Classifier**: `nvidia/nemotron-3.5-content-safety`
+   - Ingress security classifier NIM.
+   - Evaluates prompts against custom safety policies for injection, harassment, hate, and violence.
+   - Operates in degraded fallback mode (deterministic rules + RAG threat vectors) when unconfigured or offline.
+2. **Fast Upstream Generator**: `nvidia/nemotron-3.5-lightning-30b-a3b`
+   - Model alias: `nvidia-chat`.
+   - High-throughput response generation for real-time applications.
+3. **Reasoning Upstream Generator**: `nvidia/llama-3.1-nemotron-70b-instruct`
+   - Model alias: `nvidia-nemotron-70b`.
+   - Advanced reasoning and tool interaction capabilities.
+
+---
+
+## 5. Storage Dual-Mode & High Availability
+
+SentinelLM incorporates automatic dual-mode persistence:
+- **PostgreSQL Connection**: Configured via `DATABASE_URL`. Automatically initializes schemas, executes parameterised queries, and masks connection credentials.
+- **Local Fallback Mode**: If PostgreSQL is unconfigured or unreachable, the gateway falls back immediately to disk-backed JSON storage (`database/api_keys_store.json`, `database/rag_persistent_store.json`), ensuring zero-downtime operation without data loss.
+
