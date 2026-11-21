@@ -129,7 +129,6 @@ export const ProvidersView: React.FC = () => {
   const handleTestAll = async () => {
     setTestingAll(true);
     const services = [
-      { id: 'nvidia_classifier' },
       { id: 'llama_guard', model: 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3' },
       { id: 'nvidia', model: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
       { id: 'nvidia', model: 'nvidia/llama-3.1-nemotron-70b-instruct' },
@@ -234,61 +233,26 @@ export const ProvidersView: React.FC = () => {
       {/* SECTION 0: NVIDIA ENCRYPTED API KEY MANAGEMENT & CREDENTIALS (PHASE 3) */}
       <NvidiaCredentialsCard onStatusChange={fetchData} />
 
-      {/* SECTION 1: NVIDIA AI ECOSYSTEM (SAFETY CLASSIFIERS + GENERATION MODELS) */}
+      {/* SECTION 1: NVIDIA AI ECOSYSTEM (SAFETY CLASSIFIER + GENERATION MODELS) */}
       <div className="space-y-3">
         <div className="flex items-center space-x-2 text-xs font-bold text-[#76B900] uppercase tracking-wider">
           <Cpu className="w-4 h-4" />
-          <span>NVIDIA AI NIM Models (Primary Generation + Dual Safety Classifiers)</span>
+          <span>NVIDIA AI NIM Models (Primary Generation + Primary Safety Guard)</span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {/* 1. NVIDIA Nemotron Content Safety Classifier NIM */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {/* 1. Llama 3.1 Nemotron Safety Guard 8B v3 (Primary Safety Classifier) */}
           <div className="rounded-xl p-4 bg-[#111928] border border-gray-800 flex flex-col justify-between space-y-3">
             <div>
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[10px] font-mono text-[#76B900] bg-[#76B900]/10 px-1.5 py-0.5 rounded border border-[#76B900]/30">
-                  Safety Classifier
+                  Primary Safety Guard
                 </span>
-                {renderBadge(healthData?.nvidia?.status, healthData?.nvidia?.latencyMs)}
-              </div>
-              <h4 className="text-sm font-bold text-white">Nemotron 3.5 Content Safety</h4>
-              <p className="text-[11px] text-gray-400 mt-1">
-                Separate AI safety policy classifier inspecting prompts and payloads against adversarial attack vectors.
-              </p>
-              <div className="mt-2 text-[10px] font-mono text-gray-400 bg-black/40 p-1.5 rounded border border-gray-800 truncate">
-                nvidia/nemotron-3.5-content-safety
-              </div>
-            </div>
-
-            <div className="pt-2 border-t border-gray-800/80">
-              <button
-                onClick={() => handleTestService('nvidia_classifier')}
-                disabled={testingId === 'nvidia_classifier'}
-                className="w-full py-1.5 rounded bg-[#0B101B] hover:bg-gray-800 border border-gray-700 text-xs text-white transition flex items-center justify-center space-x-1"
-              >
-                <Activity className="w-3 h-3 text-[#76B900]" />
-                <span>{testingId === 'nvidia_classifier' ? 'Testing Classifier...' : 'Test Classifier'}</span>
-              </button>
-              {testResult['nvidia_classifier'] && (
-                <div className={`mt-2 p-2 rounded text-[10px] font-mono ${testResult['nvidia_classifier'].ok ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800' : 'bg-rose-950/40 text-rose-300 border border-rose-900'}`}>
-                  {testResult['nvidia_classifier'].message || JSON.stringify(testResult['nvidia_classifier'])}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* 2. Llama 3.1 Nemotron Safety Guard 8B v3 */}
-          <div className="rounded-xl p-4 bg-[#111928] border border-gray-800 flex flex-col justify-between space-y-3">
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-[10px] font-mono text-emerald-400 bg-emerald-950/40 px-1.5 py-0.5 rounded border border-emerald-800/50">
-                  Safety Guard 8B
-                </span>
-                {renderBadge(testResult['llama_guard']?.ok ? 'online' : healthData?.nvidia?.isConfigured ? 'configured' : 'unconfigured', testResult['llama_guard']?.latencyMs)}
+                {renderBadge(testResult['llama_guard_nvidia/llama-3.1-nemotron-safety-guard-8b-v3']?.ok ? 'online' : healthData?.nvidia?.isConfigured ? 'configured' : 'unconfigured', testResult['llama_guard_nvidia/llama-3.1-nemotron-safety-guard-8b-v3']?.latencyMs)}
               </div>
               <h4 className="text-sm font-bold text-white">Llama 3.1 Safety Guard 8B v3</h4>
               <p className="text-[11px] text-gray-400 mt-1">
-                Additional lightweight safety classifier providing multi-tier guardrail evaluation.
+                Primary AI guardrail classifier evaluating user prompts and outgoing completions against jailbreaks, injections, and exploits.
               </p>
               <div className="mt-2 text-[10px] font-mono text-gray-400 bg-black/40 p-1.5 rounded border border-gray-800 truncate">
                 nvidia/llama-3.1-nemotron-safety-guard-8b-v3
@@ -301,7 +265,7 @@ export const ProvidersView: React.FC = () => {
                 disabled={testingId === 'llama_guard_nvidia/llama-3.1-nemotron-safety-guard-8b-v3'}
                 className="w-full py-1.5 rounded bg-[#0B101B] hover:bg-gray-800 border border-gray-700 text-xs text-white transition flex items-center justify-center space-x-1"
               >
-                <Activity className="w-3 h-3 text-emerald-400" />
+                <Activity className="w-3 h-3 text-[#76B900]" />
                 <span>{testingId === 'llama_guard_nvidia/llama-3.1-nemotron-safety-guard-8b-v3' ? 'Testing Guard...' : 'Test Safety Guard'}</span>
               </button>
               {testResult['llama_guard_nvidia/llama-3.1-nemotron-safety-guard-8b-v3'] && (

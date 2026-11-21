@@ -315,12 +315,12 @@ export class CredentialsStore {
   }
 
   /**
-   * Checks whether any valid NVIDIA key is configured.
+   * Checks whether any valid working NVIDIA key is configured.
+   * Only requires working generation (Lightning) and safety classification (Safety Guard 8B).
    */
   public isNvidiaConfigured(): boolean {
     return (
       this.isNvidiaModelConfigured('lightning') ||
-      this.isNvidiaModelConfigured('contentSafety') ||
       this.isNvidiaModelConfigured('safetyGuard8b')
     );
   }
@@ -365,13 +365,14 @@ export class CredentialsStore {
   }
 
   /**
-   * Returns sanitized configuration status for the UI across all models.
+   * Returns sanitized configuration status for the UI across active models.
+   * Evaluates completion based on active models (Lightning 30B + Safety Guard 8B).
    * NEVER returns raw keys.
    */
   public getNvidiaStatus(): NvidiaCredentialStatus {
     const lightning = this.getModelStatus('lightning');
-    const contentSafety = this.getModelStatus('contentSafety');
     const safetyGuard8b = this.getModelStatus('safetyGuard8b');
+    const contentSafety = this.getModelStatus('contentSafety');
 
     const sharedKey = this.getRawNvidiaSharedKey();
     const hasShared = Boolean(sharedKey && sharedKey.trim() !== '' && !sharedKey.includes('MY_NVIDIA_API_KEY'));
@@ -383,17 +384,17 @@ export class CredentialsStore {
       updatedAt: this.inMemoryCredentials.updatedAt,
     };
 
-    const allConfigured = lightning.isConfigured && contentSafety.isConfigured && safetyGuard8b.isConfigured;
-    const anyConfigured = lightning.isConfigured || contentSafety.isConfigured || safetyGuard8b.isConfigured;
+    const allConfigured = lightning.isConfigured && safetyGuard8b.isConfigured;
+    const anyConfigured = lightning.isConfigured || safetyGuard8b.isConfigured || hasShared;
 
     return {
       isConfigured: anyConfigured,
       status: allConfigured ? 'configured' : anyConfigured ? 'partially_configured' : 'unconfigured',
-      maskedKey: sharedStatus.maskedKey || lightning.maskedKey || contentSafety.maskedKey || safetyGuard8b.maskedKey,
+      maskedKey: sharedStatus.maskedKey || lightning.maskedKey || safetyGuard8b.maskedKey || contentSafety.maskedKey,
       source:
         this.inMemoryCredentials.nvidiaLightningKey ||
-        this.inMemoryCredentials.nvidiaContentSafetyKey ||
         this.inMemoryCredentials.nvidiaSafetyGuardKey ||
+        this.inMemoryCredentials.nvidiaContentSafetyKey ||
         this.inMemoryCredentials.nvidiaApiKey
           ? 'encrypted_storage'
           : anyConfigured
@@ -402,8 +403,8 @@ export class CredentialsStore {
       updatedAt: this.inMemoryCredentials.updatedAt,
       models: {
         lightning,
-        contentSafety,
         safetyGuard8b,
+        contentSafety,
       },
       shared: sharedStatus,
     };
@@ -493,6 +494,9 @@ export class CredentialsStore {
       delete this.inMemoryCredentials.nvidiaSafetyGuardKey;
       delete this.inMemoryCredentials.nvidiaApiKey;
       if (process.env.NVIDIA_API_KEY) delete process.env.NVIDIA_API_KEY;
+      if (process.env.NVIDIA_LIGHTNING_API_KEY) delete process.env.NVIDIA_LIGHTNING_API_KEY;
+      if (process.env.NVIDIA_CONTENT_SAFETY_API_KEY) delete process.env.NVIDIA_CONTENT_SAFETY_API_KEY;
+      if (process.env.NVIDIA_SAFETY_GUARD_API_KEY) delete process.env.NVIDIA_SAFETY_GUARD_API_KEY;
     }
 
     this.inMemoryCredentials.updatedAt = new Date().toISOString();
@@ -505,10 +509,10 @@ export class CredentialsStore {
   }
 
   /**
-   * Backwards-compatible remove for shared key.
+   * Backwards-compatible remove for shared key or all keys.
    */
   public removeNvidiaApiKey(): { success: boolean; message: string } {
-    return this.removeNvidiaModelApiKey('shared');
+    return this.removeNvidiaModelApiKey('all');
   }
 
   /**

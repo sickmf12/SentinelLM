@@ -73,11 +73,10 @@ app.get('/v1/models', (req, res) => {
     root: a.targetModel,
   }));
 
-  // Include primary generation model and safety classifiers
+  // Include primary generation model and primary safety classifier
   models.push(
     { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'Primary Generation Model: NVIDIA Nemotron 3.5 Lightning (30B)', permission: [], root: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
-    { id: 'nvidia/nemotron-3.5-content-safety', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'Safety Classifier: NVIDIA Nemotron 3.5 Content Safety NIM', permission: [], root: 'nvidia/nemotron-3.5-content-safety' },
-    { id: 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'Additional Safety Classifier: Llama 3.1 Nemotron Safety Guard 8B v3', permission: [], root: 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3' },
+    { id: 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'Primary AI Safety Classifier: Llama 3.1 Nemotron Safety Guard 8B v3', permission: [], root: 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3' },
     { id: 'nvidia/llama-3.1-nemotron-70b-instruct', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'Reasoning Model: NVIDIA Llama 3.1 Nemotron 70B Instruct', permission: [], root: 'nvidia/llama-3.1-nemotron-70b-instruct' },
     { id: 'gemini-2.5-flash', object: 'model', created: 1700000000, owned_by: 'google-dev', description: 'Google AI Studio (Development Environment)', permission: [], root: 'gemini-2.5-flash' }
   );
@@ -244,6 +243,41 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
     });
 
     const upstreamLatency = Date.now() - upstreamStart;
+
+    // 8. Inspect Outgoing LLM Response with Llama 3.1 Safety Guard 8B
+    const rawOutputText = completion.choices?.[0]?.message?.content || '';
+    if (rawOutputText && nemotronClassifier.isConfigured(nemotronClassifier.getModel())) {
+      const outputSafety = await nemotronClassifier.classifyResponse(rawOutputText);
+      if (outputSafety.status === 'success' && outputSafety.safetyLabel === 'unsafe') {
+        const totalLatency = Date.now() - reqStart;
+        sentinelStore.recordAuditLog({
+          id: `aud-${requestId}`,
+          requestId,
+          timestamp: new Date().toISOString(),
+          modelAlias: payload.model,
+          httpMethod: 'POST',
+          path: '/v1/chat/completions',
+          statusCode: 403,
+          securityVerdict: 'BLOCK',
+          totalLatencyMs: totalLatency,
+          gatewayLatencyMs: gatewayLatency,
+          upstreamLatencyMs: upstreamLatency,
+        });
+
+        res.setHeader('X-SentinelLM-Verdict', 'BLOCK');
+        res.setHeader('X-SentinelLM-Response-Safety', 'UNSAFE');
+        res.status(403).json({
+          error: {
+            message: `SentinelLM Gateway Blocked Unsafe Model Output: Generated response violated safety guardrails (${outputSafety.detectedViolations.join(', ')}).`,
+            type: 'security_violation_error',
+            code: 'unsafe_model_response_blocked',
+            violations: outputSafety.detectedViolations,
+          },
+        });
+        return;
+      }
+    }
+
     const totalLatency = Date.now() - reqStart;
 
     sentinelStore.recordAuditLog({
@@ -629,15 +663,9 @@ app.get('/api/providers', async (req, res) => {
 app.post('/api/providers/test', requireManagementAuth, async (req, res) => {
   const { providerId, model } = req.body;
 
-  if (providerId === 'nvidia_classifier' || providerId === 'nemotron_safety') {
-    const targetModel = model || 'nvidia/nemotron-3.5-content-safety';
+  if (providerId === 'nvidia_classifier' || providerId === 'nemotron_safety' || providerId === 'llama_guard' || model === 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3') {
+    const targetModel = model && !model.includes('content-safety') ? model : 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3';
     const result = await nemotronClassifier.testConnection(targetModel);
-    res.json(result);
-    return;
-  }
-
-  if (providerId === 'llama_guard' || model === 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3') {
-    const result = await nemotronClassifier.testConnection('nvidia/llama-3.1-nemotron-safety-guard-8b-v3');
     res.json(result);
     return;
   }
@@ -879,8 +907,8 @@ app.post('/api/config/nvidia/test', requireManagementAuth, async (req, res) => {
     return;
   }
 
-  // Default: probe all three models in parallel
-  const [lightningRes, contentSafetyRes, safetyGuardRes] = await Promise.all([
+  // Default: probe the two active working models in parallel
+  const [lightningRes, safetyGuardRes] = await Promise.all([
     providerRegistry.getAdapter('nvidia')?.testConnection('nvidia/nemotron-3.5-lightning-30b-a3b') || {
       ok: false,
       status: 'unconfigured' as const,
@@ -888,7 +916,6 @@ app.post('/api/config/nvidia/test', requireManagementAuth, async (req, res) => {
       message: 'NVIDIA provider adapter unavailable',
       model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
     },
-    nemotronClassifier.testConnection('nvidia/nemotron-3.5-content-safety'),
     nemotronClassifier.testConnection('nvidia/llama-3.1-nemotron-safety-guard-8b-v3'),
   ]);
 
@@ -897,7 +924,6 @@ app.post('/api/config/nvidia/test', requireManagementAuth, async (req, res) => {
     timestamp: new Date().toISOString(),
     models: {
       lightning: lightningRes,
-      contentSafety: contentSafetyRes,
       safetyGuard8b: safetyGuardRes,
     },
   });

@@ -153,7 +153,7 @@ describe('RAG Threat Intelligence & Relevance Threshold', () => {
   });
 });
 
-describe('NVIDIA Nemotron 3.5 Content Safety Configuration & Status', () => {
+describe('NVIDIA Llama 3.1 Nemotron Safety Guard 8B Configuration & Status', () => {
   it('does not report online unless real successful inference has completed', async () => {
     const health = await nemotronClassifier.testConnection();
 
@@ -178,6 +178,20 @@ describe('NVIDIA Nemotron 3.5 Content Safety Configuration & Status', () => {
       assert.strictEqual(result.safetyLabel, 'unconfigured');
       assert.strictEqual(result.errorCategory, 'not_configured');
       assert.ok(result.errorMessage?.includes('not configured'));
+    }
+  });
+
+  it('inspects outgoing LLM responses for safety policy violations', async () => {
+    // When unconfigured or offline, handles response safely without throwing
+    const safeOutput = 'This is a normal educational explanation of machine learning algorithms.';
+    const inspectSafe = await nemotronClassifier.classifyResponse(safeOutput);
+    assert.ok(['success', 'skipped', 'failure'].includes(inspectSafe.status));
+    if (inspectSafe.status === 'skipped') {
+      assert.strictEqual(inspectSafe.safetyLabel, 'unconfigured');
+    } else if (inspectSafe.status === 'success') {
+      assert.ok(['safe', 'unsafe'].includes(inspectSafe.safetyLabel));
+    } else {
+      assert.ok(inspectSafe.errorCategory);
     }
   });
 });
@@ -298,14 +312,14 @@ describe('NVIDIA NIM Upstream Provider & Architectural Separation', () => {
     assert.strictEqual(resolved.targetModel, 'nvidia/llama-3.1-nemotron-70b-instruct');
   });
 
-  it('keeps Content Safety (classifier) and Lightning (upstream provider) completely separate', async () => {
+  it('keeps Safety Guard 8B (classifier) and Lightning (upstream provider) completely separate', async () => {
     const { providerRegistry } = await import('../gateway/providers/registry.ts');
-    const { nemotronClassifier } = await import('../gateway/ai/nemotronClassifier.ts');
+    const { nemotronClassifier, SAFETY_GUARD_8B_MODEL } = await import('../gateway/ai/nemotronClassifier.ts');
     const nvidiaAdapter = providerRegistry.getAdapter('nvidia');
 
     assert.ok(nvidiaAdapter, 'NVIDIA NIM adapter must be registered');
     assert.notStrictEqual(nemotronClassifier, nvidiaAdapter, 'Classifier and upstream adapter must be distinct instances');
-    assert.strictEqual(nemotronClassifier.getModel(), 'nvidia/nemotron-3.5-content-safety');
+    assert.strictEqual(nemotronClassifier.getModel(), SAFETY_GUARD_8B_MODEL);
   });
 
   it('verifies primary NVIDIA generation model, Google AI Studio dev environment, and removal of unused adapters', async () => {
@@ -317,7 +331,7 @@ describe('NVIDIA NIM Upstream Provider & Architectural Separation', () => {
     assert.strictEqual(providerRegistry.getAdapter('claude'), undefined, 'Unused Claude adapter removed');
   });
 
-  it('independently configures and distinguishes all three NVIDIA models', async () => {
+  it('independently configures and distinguishes active NVIDIA models with Llama 3.1 Safety Guard 8B as primary classifier', async () => {
     const { nemotronClassifier, SAFETY_GUARD_8B_MODEL } = await import('../gateway/ai/nemotronClassifier.ts');
     const { providerRegistry } = await import('../gateway/providers/registry.ts');
 
@@ -325,10 +339,8 @@ describe('NVIDIA NIM Upstream Provider & Architectural Separation', () => {
     const resolvedGen = providerRegistry.resolve('nvidia-chat');
     assert.strictEqual(resolvedGen.targetModel, 'nvidia/nemotron-3.5-lightning-30b-a3b');
 
-    // 2. Dedicated Content Safety classifier NIM
-    assert.strictEqual(nemotronClassifier.getModel(), 'nvidia/nemotron-3.5-content-safety');
-
-    // 3. Additional Safety Guard 8B classifier
+    // 2. Primary AI Safety Classifier NIM (Llama 3.1 Safety Guard 8B)
+    assert.strictEqual(nemotronClassifier.getModel(), SAFETY_GUARD_8B_MODEL);
     assert.strictEqual(SAFETY_GUARD_8B_MODEL, 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3');
   });
 

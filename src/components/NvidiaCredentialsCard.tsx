@@ -306,7 +306,7 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
   };
 
   const modelsList: Array<{
-    target: 'lightning' | 'contentSafety' | 'safetyGuard8b';
+    target: 'lightning' | 'safetyGuard8b';
     title: string;
     modelId: string;
     roleBadge: string;
@@ -324,22 +324,13 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
       description: 'Primary generation model for ultra-low latency completions via nvidia-chat.',
     },
     {
-      target: 'contentSafety',
-      title: 'Nemotron 3.5 Content Safety',
-      modelId: 'nvidia/nemotron-3.5-content-safety',
-      roleBadge: 'Safety Classifier',
-      badgeColor: 'text-[#76B900] bg-[#76B900]/10 border-[#76B900]/30',
-      icon: <Activity className="w-3.5 h-3.5 text-[#76B900]" />,
-      description: 'Dedicated safety classifier inspecting prompts against jailbreaks and prompt injections.',
-    },
-    {
       target: 'safetyGuard8b',
-      title: 'Llama 3.1 Nemotron Safety Guard 8B',
+      title: 'Llama 3.1 Nemotron Safety Guard 8B v3',
       modelId: 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3',
-      roleBadge: 'Safety Guard 8B',
-      badgeColor: 'text-emerald-400 bg-emerald-950/60 border-emerald-800/60',
-      icon: <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />,
-      description: 'Secondary safety guard providing multi-tiered guardrail checks in parallel.',
+      roleBadge: 'Primary Safety Classifier',
+      badgeColor: 'text-[#76B900] bg-[#76B900]/10 border-[#76B900]/30',
+      icon: <ShieldCheck className="w-3.5 h-3.5 text-[#76B900]" />,
+      description: 'Primary AI guardrail classifier inspecting incoming prompts and outgoing LLM completions.',
     },
   ];
 
@@ -353,14 +344,14 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
           </div>
           <div>
             <div className="flex items-center space-x-2">
-              <h3 className="text-sm font-bold text-white">Three-Key NVIDIA NIM Credential Management</h3>
+              <h3 className="text-sm font-bold text-white">NVIDIA NIM Credential Management</h3>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-800 flex items-center space-x-1">
                 <Lock className="w-2.5 h-2.5" />
                 <span>AES-256-GCM Encrypted</span>
               </span>
             </div>
             <p className="text-xs text-gray-400 mt-0.5">
-              Securely configure independent API keys for each model. Modifying one key never mutates the other two.
+              Independent keys for Nemotron 3.5 Lightning (Generation) and Llama 3.1 Safety Guard 8B (Safety). Modifying one key never mutates the other.
             </p>
           </div>
         </div>
@@ -369,7 +360,7 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
           {statusData?.status === 'configured' ? (
             <span className="text-xs px-2.5 py-1 rounded-full font-mono bg-emerald-950 text-emerald-300 border border-emerald-800 flex items-center space-x-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-              <span>All 3 Configured</span>
+              <span>All Configured</span>
             </span>
           ) : statusData?.status === 'partially_configured' ? (
             <span className="text-xs px-2.5 py-1 rounded-full font-mono bg-blue-950 text-blue-300 border border-blue-800 flex items-center space-x-1.5">
@@ -389,7 +380,7 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
             className="flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-[#76B900] hover:bg-[#68a400] text-black font-bold text-xs transition"
           >
             <PlayCircle className={`w-3.5 h-3.5 ${testingAll ? 'animate-spin' : ''}`} />
-            <span>{testingAll ? 'Testing All 3...' : 'Test All 3 Models'}</span>
+            <span>{testingAll ? 'Testing Both Models...' : 'Test Both Active Models'}</span>
           </button>
 
           <button
@@ -418,8 +409,8 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
           </div>
         )}
 
-        {/* THREE SEPARATE CREDENTIAL SECTIONS */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {/* ACTIVE MODELS CREDENTIAL SECTIONS */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {modelsList.map((m) => {
             const modelStatus = statusData?.models?.[m.target];
             const probeResult = testResults?.models?.[m.target];
