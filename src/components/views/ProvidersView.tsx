@@ -129,11 +129,10 @@ export const ProvidersView: React.FC = () => {
     setTestingAll(true);
     const services = [
       { id: 'nvidia_classifier' },
+      { id: 'llama_guard', model: 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3' },
       { id: 'nvidia', model: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
       { id: 'nvidia', model: 'nvidia/llama-3.1-nemotron-70b-instruct' },
       { id: 'gemini' },
-      { id: 'openai' },
-      { id: 'claude' },
       { id: 'compatible' },
       { id: 'rag_service' },
       { id: 'chromadb' },
@@ -231,28 +230,28 @@ export const ProvidersView: React.FC = () => {
         </div>
       </div>
 
-      {/* SECTION 1: NVIDIA AI ECOSYSTEM (ALL THREE MODELS) */}
+      {/* SECTION 1: NVIDIA AI ECOSYSTEM (SAFETY CLASSIFIERS + GENERATION MODELS) */}
       <div className="space-y-3">
         <div className="flex items-center space-x-2 text-xs font-bold text-[#76B900] uppercase tracking-wider">
           <Cpu className="w-4 h-4" />
-          <span>NVIDIA AI NIM Models (Content Safety + Upstream Generation)</span>
+          <span>NVIDIA AI NIM Models (Primary Generation + Dual Safety Classifiers)</span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {/* 1. NVIDIA Nemotron Content Safety Classifier NIM */}
           <div className="rounded-xl p-4 bg-[#111928] border border-gray-800 flex flex-col justify-between space-y-3">
             <div>
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[10px] font-mono text-[#76B900] bg-[#76B900]/10 px-1.5 py-0.5 rounded border border-[#76B900]/30">
-                  Classifier NIM
+                  Safety Classifier
                 </span>
                 {renderBadge(healthData?.nvidia?.status, healthData?.nvidia?.latencyMs)}
               </div>
               <h4 className="text-sm font-bold text-white">Nemotron 3.5 Content Safety</h4>
               <p className="text-[11px] text-gray-400 mt-1">
-                Primary AI security classifier inspecting prompts and documents against 15 threat vectors before upstream forwarding.
+                Separate AI safety policy classifier inspecting prompts and payloads against adversarial attack vectors.
               </p>
-              <div className="mt-2 text-[10px] font-mono text-gray-400 bg-black/40 p-1.5 rounded border border-gray-800">
+              <div className="mt-2 text-[10px] font-mono text-gray-400 bg-black/40 p-1.5 rounded border border-gray-800 truncate">
                 nvidia/nemotron-3.5-content-safety
               </div>
             </div>
@@ -264,7 +263,7 @@ export const ProvidersView: React.FC = () => {
                 className="w-full py-1.5 rounded bg-[#0B101B] hover:bg-gray-800 border border-gray-700 text-xs text-white transition flex items-center justify-center space-x-1"
               >
                 <Activity className="w-3 h-3 text-[#76B900]" />
-                <span>{testingId === 'nvidia_classifier' ? 'Pinging Safety NIM...' : 'Test Safety NIM'}</span>
+                <span>{testingId === 'nvidia_classifier' ? 'Testing Classifier...' : 'Test Classifier'}</span>
               </button>
               {testResult['nvidia_classifier'] && (
                 <div className={`mt-2 p-2 rounded text-[10px] font-mono ${testResult['nvidia_classifier'].ok ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800' : 'bg-rose-950/40 text-rose-300 border border-rose-900'}`}>
@@ -274,20 +273,55 @@ export const ProvidersView: React.FC = () => {
             </div>
           </div>
 
-          {/* 2. NVIDIA Nemotron 3.5 Lightning 30B NIM */}
+          {/* 2. Llama 3.1 Nemotron Safety Guard 8B v3 */}
+          <div className="rounded-xl p-4 bg-[#111928] border border-gray-800 flex flex-col justify-between space-y-3">
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[10px] font-mono text-emerald-400 bg-emerald-950/40 px-1.5 py-0.5 rounded border border-emerald-800/50">
+                  Safety Guard 8B
+                </span>
+                {renderBadge(testResult['llama_guard']?.ok ? 'online' : healthData?.nvidia?.isConfigured ? 'configured' : 'unconfigured', testResult['llama_guard']?.latencyMs)}
+              </div>
+              <h4 className="text-sm font-bold text-white">Llama 3.1 Safety Guard 8B v3</h4>
+              <p className="text-[11px] text-gray-400 mt-1">
+                Additional lightweight safety classifier providing multi-tier guardrail evaluation.
+              </p>
+              <div className="mt-2 text-[10px] font-mono text-gray-400 bg-black/40 p-1.5 rounded border border-gray-800 truncate">
+                nvidia/llama-3.1-nemotron-safety-guard-8b-v3
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-gray-800/80">
+              <button
+                onClick={() => handleTestService('llama_guard', 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3')}
+                disabled={testingId === 'llama_guard_nvidia/llama-3.1-nemotron-safety-guard-8b-v3'}
+                className="w-full py-1.5 rounded bg-[#0B101B] hover:bg-gray-800 border border-gray-700 text-xs text-white transition flex items-center justify-center space-x-1"
+              >
+                <Activity className="w-3 h-3 text-emerald-400" />
+                <span>{testingId === 'llama_guard_nvidia/llama-3.1-nemotron-safety-guard-8b-v3' ? 'Testing Guard...' : 'Test Safety Guard'}</span>
+              </button>
+              {testResult['llama_guard_nvidia/llama-3.1-nemotron-safety-guard-8b-v3'] && (
+                <div className={`mt-2 p-2 rounded text-[10px] font-mono ${testResult['llama_guard_nvidia/llama-3.1-nemotron-safety-guard-8b-v3'].ok ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800' : 'bg-rose-950/40 text-rose-300 border border-rose-900'}`}>
+                  {testResult['llama_guard_nvidia/llama-3.1-nemotron-safety-guard-8b-v3'].message}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 3. NVIDIA Nemotron 3.5 Lightning 30B NIM (Primary Generation) */}
           <div className="rounded-xl p-4 bg-[#111928] border border-gray-800 flex flex-col justify-between space-y-3">
             <div>
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[10px] font-mono text-cyan-400 bg-cyan-950/40 px-1.5 py-0.5 rounded border border-cyan-800/50">
-                  Upstream Fast NIM
+                  Primary Generator
                 </span>
                 {renderBadge(getProviderState('nvidia')?.status, getProviderState('nvidia')?.latencyMs)}
               </div>
               <h4 className="text-sm font-bold text-white">Nemotron 3.5 Lightning 30B</h4>
               <p className="text-[11px] text-gray-400 mt-1">
-                High-throughput, ultra-low latency response generator for live customer queries routed via <code className="text-cyan-300">nvidia-chat</code>.
+                Primary upstream generation model. Ultra-low latency responses routed via <code className="text-cyan-300">nvidia-chat</code>.
               </p>
-              <div className="mt-2 text-[10px] font-mono text-gray-400 bg-black/40 p-1.5 rounded border border-gray-800">
+              <div className="mt-2 text-[10px] font-mono text-gray-400 bg-black/40 p-1.5 rounded border border-gray-800 truncate">
                 nvidia/nemotron-3.5-lightning-30b-a3b
               </div>
             </div>
@@ -309,7 +343,7 @@ export const ProvidersView: React.FC = () => {
             </div>
           </div>
 
-          {/* 3. NVIDIA Llama 3.1 Nemotron 70B Instruct NIM */}
+          {/* 4. NVIDIA Llama 3.1 Nemotron 70B Instruct NIM */}
           <div className="rounded-xl p-4 bg-[#111928] border border-gray-800 flex flex-col justify-between space-y-3">
             <div>
               <div className="flex items-center justify-between mb-2">
@@ -320,9 +354,9 @@ export const ProvidersView: React.FC = () => {
               </div>
               <h4 className="text-sm font-bold text-white">Llama 3.1 Nemotron 70B</h4>
               <p className="text-[11px] text-gray-400 mt-1">
-                Advanced reasoning, policy generation, and complex instruction-following routed via <code className="text-purple-300">nvidia-nemotron-70b</code>.
+                Advanced reasoning and complex instruction-following routed via <code className="text-purple-300">nvidia-nemotron-70b</code>.
               </p>
-              <div className="mt-2 text-[10px] font-mono text-gray-400 bg-black/40 p-1.5 rounded border border-gray-800">
+              <div className="mt-2 text-[10px] font-mono text-gray-400 bg-black/40 p-1.5 rounded border border-gray-800 truncate">
                 nvidia/llama-3.1-nemotron-70b-instruct
               </div>
             </div>
@@ -436,15 +470,15 @@ export const ProvidersView: React.FC = () => {
         </div>
       </div>
 
-      {/* SECTION 3: OTHER UPSTREAM PROVIDERS */}
+      {/* SECTION 3: DEVELOPMENT & LOCAL TESTING ENVIRONMENTS */}
       <div className="space-y-3">
         <div className="flex items-center space-x-2 text-xs font-bold text-gray-300 uppercase tracking-wider">
           <Server className="w-4 h-4 text-emerald-400" />
-          <span>Additional Upstream Providers</span>
+          <span>Development & Local Testing Environments</span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {/* Google Gemini Card */}
+          {/* Google AI Studio Development Environment Card */}
           {(() => {
             const state = getProviderState('gemini');
             const isConfig = state?.status !== 'unconfigured';
@@ -456,12 +490,15 @@ export const ProvidersView: React.FC = () => {
                       <Cpu className="w-3.5 h-3.5 text-emerald-400" />
                     </div>
                     <div>
-                      <h4 className="text-xs font-bold text-white">Google Gemini</h4>
-                      <span className="text-[10px] text-gray-400 font-mono">gemini-3.8-flash</span>
+                      <h4 className="text-xs font-bold text-white">Google AI Studio</h4>
+                      <span className="text-[10px] text-gray-400 font-mono">Development Environment (Optional)</span>
                     </div>
                   </div>
                   {renderBadge(state?.status, state?.latencyMs)}
                 </div>
+                <p className="text-[11px] text-gray-400">
+                  Primary interactive development and prototyping environment for SentinelLM. Not a required runtime LLM provider.
+                </p>
                 <div className="pt-2 flex items-center justify-between border-t border-gray-800/80">
                   <span className="text-[10px] text-gray-500 font-mono">GEMINI_API_KEY</span>
                   <button
@@ -481,80 +518,6 @@ export const ProvidersView: React.FC = () => {
             );
           })()}
 
-          {/* OpenAI Card */}
-          {(() => {
-            const state = getProviderState('openai');
-            const isConfig = state?.status !== 'unconfigured';
-            return (
-              <div className="rounded-xl p-4 bg-[#111928] border border-gray-800 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-2">
-                    <div className="w-7 h-7 rounded-lg bg-blue-950 flex items-center justify-center border border-blue-800">
-                      <Server className="w-3.5 h-3.5 text-blue-400" />
-                    </div>
-                    <div>
-                      <h4 className="text-xs font-bold text-white">OpenAI</h4>
-                      <span className="text-[10px] text-gray-400 font-mono">gpt-4o-mini</span>
-                    </div>
-                  </div>
-                  {renderBadge(state?.status, state?.latencyMs)}
-                </div>
-                <div className="pt-2 flex items-center justify-between border-t border-gray-800/80">
-                  <span className="text-[10px] text-gray-500 font-mono">OPENAI_API_KEY</span>
-                  <button
-                    onClick={() => handleTestService('openai')}
-                    disabled={testingId === 'openai'}
-                    className="px-2.5 py-1 rounded bg-[#0B101B] hover:bg-gray-800 border border-gray-700 text-xs text-gray-200 transition"
-                  >
-                    {testingId === 'openai' ? 'Testing...' : isConfig ? 'Test Latency' : 'Check Config'}
-                  </button>
-                </div>
-                {testResult['openai'] && (
-                  <div className={`p-1.5 rounded text-[10px] font-mono ${testResult['openai'].ok ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800' : 'bg-gray-900 text-gray-300 border border-gray-800'}`}>
-                    {testResult['openai'].message}
-                  </div>
-                )}
-              </div>
-            );
-          })()}
-
-          {/* Anthropic Claude Card */}
-          {(() => {
-            const state = getProviderState('claude');
-            const isConfig = state?.status !== 'unconfigured';
-            return (
-              <div className="rounded-xl p-4 bg-[#111928] border border-gray-800 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-2">
-                    <div className="w-7 h-7 rounded-lg bg-amber-950 flex items-center justify-center border border-amber-800">
-                      <Zap className="w-3.5 h-3.5 text-amber-400" />
-                    </div>
-                    <div>
-                      <h4 className="text-xs font-bold text-white">Anthropic Claude</h4>
-                      <span className="text-[10px] text-gray-400 font-mono">claude-3-5-sonnet</span>
-                    </div>
-                  </div>
-                  {renderBadge(state?.status, state?.latencyMs)}
-                </div>
-                <div className="pt-2 flex items-center justify-between border-t border-gray-800/80">
-                  <span className="text-[10px] text-gray-500 font-mono">ANTHROPIC_API_KEY</span>
-                  <button
-                    onClick={() => handleTestService('claude')}
-                    disabled={testingId === 'claude'}
-                    className="px-2.5 py-1 rounded bg-[#0B101B] hover:bg-gray-800 border border-gray-700 text-xs text-gray-200 transition"
-                  >
-                    {testingId === 'claude' ? 'Testing...' : isConfig ? 'Test Latency' : 'Check Config'}
-                  </button>
-                </div>
-                {testResult['claude'] && (
-                  <div className={`p-1.5 rounded text-[10px] font-mono ${testResult['claude'].ok ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800' : 'bg-gray-900 text-gray-300 border border-gray-800'}`}>
-                    {testResult['claude'].message}
-                  </div>
-                )}
-              </div>
-            );
-          })()}
-
           {/* OpenAI-Compatible Local Endpoint Card */}
           {(() => {
             const state = getProviderState('compatible');
@@ -566,12 +529,15 @@ export const ProvidersView: React.FC = () => {
                       <Server className="w-3.5 h-3.5 text-purple-400" />
                     </div>
                     <div>
-                      <h4 className="text-xs font-bold text-white">Compatible / Local LLM</h4>
-                      <span className="text-[10px] text-gray-400 font-mono">Ollama / vLLM (11434)</span>
+                      <h4 className="text-xs font-bold text-white">Local / Edge Model (Compatible)</h4>
+                      <span className="text-[10px] text-gray-400 font-mono">Ollama / vLLM (Port 11434)</span>
                     </div>
                   </div>
                   {renderBadge(state?.status, state?.latencyMs)}
                 </div>
+                <p className="text-[11px] text-gray-400">
+                  Self-hosted local or edge models exposed via standard OpenAI-compatible endpoints for offline development.
+                </p>
                 <div className="pt-2 flex items-center justify-between border-t border-gray-800/80">
                   <span className="text-[10px] text-gray-500 font-mono">http://localhost:11434/v1</span>
                   <button

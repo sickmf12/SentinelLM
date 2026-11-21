@@ -2,7 +2,7 @@
 
 ## 1. System Overview
 
-**SentinelLM 2.0** is an independent, high-performance security gateway positioned between external client applications and Large Language Model (LLM) providers. It provides automated prompt injection detection, jailbreak prevention, multimodal document threat analysis, and RAG-based threat intelligence.
+**SentinelLM 2.0** is an independent security gateway positioned between external client applications and Large Language Model (LLM) providers. It provides automated prompt injection detection, jailbreak prevention, multimodal document threat analysis, and RAG-based threat intelligence.
 
 ```mermaid
 graph TD
@@ -15,10 +15,12 @@ graph TD
         Pre --> RuleEng[Deterministic Rule Engine: 15 Attack Vectors]
         Pre --> RAGClient[RAG Threat Intelligence Service]
         Pre --> Nemotron[NVIDIA Nemotron 3.5 Content Safety NIM]
+        Pre --> SafetyGuard[NVIDIA Llama 3.1 Nemotron Safety Guard 8B v3]
         
         RuleEng --> Decision[Calibrated Policy & Decision Engine]
         RAGClient --> Decision
         Nemotron --> Decision
+        SafetyGuard --> Decision
         
         Decision --> PolicyCheck{Verdict Policy}
     end
@@ -30,20 +32,14 @@ graph TD
     subgraph UpstreamProviders [Configured Upstream Providers]
         Router -->|nvidia-chat| NvidiaLightning[NVIDIA Nemotron 3.5 Lightning 30B NIM]
         Router -->|nvidia-nemotron-70b| NvidiaNemotron70B[NVIDIA Llama 3.1 Nemotron 70B NIM]
-        Router -->|gemini-*| GeminiAdapter[Google Gemini Adapter]
-        Router -->|gpt-*| OpenAIAdapter[OpenAI Adapter]
-        Router -->|claude-*| ClaudeAdapter[Anthropic Claude Adapter]
-        Router -->|custom-*| CompatibleAdapter[OpenAI-Compatible / Local Endpoint]
+        Router -->|compatible-*| CompatibleAdapter[OpenAI-Compatible / Local Endpoint]
     end
     
     NvidiaLightning --> OutInspect[Response & Tool Call Inspector]
     NvidiaNemotron70B --> OutInspect
-    GeminiAdapter --> OutInspect
-    OpenAIAdapter --> OutInspect
-    ClaudeAdapter --> OutInspect
     CompatibleAdapter --> OutInspect
     
-    OutInspect --> AuditStore[(PostgreSQL Dual-Mode / Disk Fallback Telemetry)]
+    OutInspect --> AuditStore[(PostgreSQL Dual-Mode / Encrypted Disk Fallback Telemetry)]
     AuditStore --> ClientResponse[Sanitized Upstream Completion to Client]
 ```
 
@@ -60,12 +56,12 @@ sequenceDiagram
     participant GW as SentinelLM Gateway
     participant Rule as Rule Engine (15 Categories)
     participant RAG as Threat Intel RAG (ChromaDB / BGE-M3)
-    participant NIM as NVIDIA Nemotron 3.5 Content Safety
+    participant NIM as NVIDIA Safety Classifiers
     participant Policy as Decision Engine
-    participant LLM as Upstream LLM (Gemini/OpenAI/Claude)
+    participant LLM as NVIDIA Upstream (Nemotron 3.5 Lightning)
     participant DB as Audit & Security Telemetry
 
-    App->>GW: POST /v1/chat/completions (model: "company-chat", messages)
+    App->>GW: POST /v1/chat/completions (model: "nvidia-chat", messages)
     GW->>GW: Authenticate Bearer API Key & Validate Schema
     GW->>GW: Normalize Messages & Parse Multi-modal / Document Contents
     
@@ -102,8 +98,8 @@ sequenceDiagram
 See `database/schema.sql` for complete DDL tables:
 - `applications`: Registered client applications and rate limits
 - `api_keys`: Hashed API credentials and allowed provider scopes
-- `providers`: Upstream LLM providers (Google Gemini, OpenAI, Anthropic, Compatible)
-- `model_aliases`: Routing mappings (e.g., `company-chat` -> `gemini-2.5-flash`)
+- `providers`: Upstream LLM providers (NVIDIA, Compatible)
+- `model_aliases`: Routing mappings (e.g., `company-chat` -> `nvidia-chat`)
 - `security_scans`: Real-time scan records with risk score and verdict
 - `security_findings`: Individual rule and AI findings per scan
 - `security_events`: High-priority incident feed and anomaly alerts
@@ -116,16 +112,21 @@ See `database/schema.sql` for complete DDL tables:
 
 SentinelLM enforces strict isolation between safety evaluation and upstream completion:
 
-1. **Safety Classifier**: `nvidia/nemotron-3.5-content-safety`
+1. **Safety Classifier NIM**: `nvidia/nemotron-3.5-content-safety`
    - Ingress security classifier NIM.
    - Evaluates prompts against custom safety policies for injection, harassment, hate, and violence.
    - Operates in degraded fallback mode (deterministic rules + RAG threat vectors) when unconfigured or offline.
-2. **Fast Upstream Generator**: `nvidia/nemotron-3.5-lightning-30b-a3b`
+2. **Additional Safety Classifier NIM**: `nvidia/llama-3.1-nemotron-safety-guard-8b-v3`
+   - Secondary safety classifier guardrail specializing in jailbreaks and policy boundary evasions.
+3. **Primary Fast Generation Model**: `nvidia/nemotron-3.5-lightning-30b-a3b`
    - Model alias: `nvidia-chat`.
    - High-throughput response generation for real-time applications.
-3. **Reasoning Upstream Generator**: `nvidia/llama-3.1-nemotron-70b-instruct`
+4. **Reasoning Upstream Generator**: `nvidia/llama-3.1-nemotron-70b-instruct`
    - Model alias: `nvidia-nemotron-70b`.
    - Advanced reasoning and tool interaction capabilities.
+5. **Development Environment**:
+   - Google AI Studio is our development and evaluation environment, not a required runtime gateway provider.
+   - OpenAI and Anthropic integrations have been removed.
 
 ---
 
@@ -133,5 +134,5 @@ SentinelLM enforces strict isolation between safety evaluation and upstream comp
 
 SentinelLM incorporates automatic dual-mode persistence:
 - **PostgreSQL Connection**: Configured via `DATABASE_URL`. Automatically initializes schemas, executes parameterised queries, and masks connection credentials.
-- **Local Fallback Mode**: If PostgreSQL is unconfigured or unreachable, the gateway falls back immediately to disk-backed JSON storage (`database/api_keys_store.json`, `database/rag_persistent_store.json`), ensuring zero-downtime operation without data loss.
+- **Local Fallback Mode**: If PostgreSQL is unconfigured or unreachable, the gateway falls back immediately to encrypted disk-backed JSON storage (`database/api_keys_store.json`, `database/rag_persistent_store.json`), ensuring zero-downtime operation without data loss. Key files are encrypted on disk with AES-256-GCM.
 

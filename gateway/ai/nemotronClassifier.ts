@@ -2,9 +2,19 @@ import { NemotronErrorCategory, NemotronSafetyResult } from '../core/types.ts';
 
 const DEFAULT_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 const DEFAULT_MODEL = 'nvidia/nemotron-3.5-content-safety';
+export const SAFETY_GUARD_8B_MODEL = 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3';
 
 export class NemotronClassifier {
   private timeoutMs = 8000;
+  private lastStatusCache: {
+    ok: boolean;
+    latencyMs: number;
+    status: 'online' | 'offline' | 'unconfigured' | 'configured';
+    httpStatus?: number;
+    errorCategory?: NemotronErrorCategory;
+    message: string;
+    model: string;
+  } | null = null;
 
   public getApiKey(): string | undefined {
     return process.env.NVIDIA_API_KEY;
@@ -24,18 +34,18 @@ export class NemotronClassifier {
   }
 
   /**
-   * Performs an actual test inference against NVIDIA Nemotron 3.5 Content Safety.
-   * Does NOT report Online unless real successful inference has been completed.
+   * Returns lightweight status without invoking paid model inference tokens.
+   * Health polling uses this to avoid incurring API costs on every poll.
    */
-  public async testConnection(): Promise<{
+  public getLightweightStatus(): {
     ok: boolean;
     latencyMs: number;
-    status: 'online' | 'offline' | 'unconfigured';
+    status: 'online' | 'offline' | 'unconfigured' | 'configured';
     httpStatus?: number;
     errorCategory?: NemotronErrorCategory;
     message: string;
     model: string;
-  }> {
+  } {
     const model = this.getModel();
     if (!this.isConfigured()) {
       return {
@@ -46,6 +56,46 @@ export class NemotronClassifier {
         message: 'NVIDIA API key is not configured or in placeholder state. Operating in local rule and threat vector mode.',
         model,
       };
+    }
+
+    if (this.lastStatusCache) {
+      return this.lastStatusCache;
+    }
+
+    return {
+      ok: false,
+      status: 'configured',
+      latencyMs: 0,
+      message: 'NVIDIA Content Safety configured. Use explicit Dashboard Probe to run active test.',
+      model,
+    };
+  }
+
+  /**
+   * Performs an actual test inference against NVIDIA Nemotron 3.5 Content Safety or Llama 3.1 Safety Guard 8B.
+   * Does NOT report Online unless real successful inference has been completed.
+   */
+  public async testConnection(modelOverride?: string): Promise<{
+    ok: boolean;
+    latencyMs: number;
+    status: 'online' | 'offline' | 'unconfigured';
+    httpStatus?: number;
+    errorCategory?: NemotronErrorCategory;
+    message: string;
+    model: string;
+  }> {
+    const model = modelOverride || this.getModel();
+    if (!this.isConfigured()) {
+      const result = {
+        ok: false,
+        status: 'unconfigured' as const,
+        latencyMs: 0,
+        errorCategory: 'not_configured' as const,
+        message: 'NVIDIA API key is not configured or in placeholder state. Operating in local rule and threat vector mode.',
+        model,
+      };
+      this.lastStatusCache = result;
+      return result;
     }
 
     const start = Date.now();

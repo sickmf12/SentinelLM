@@ -96,7 +96,7 @@ export const ApiKeysView: React.FC = () => {
 # Drop-in replacement: point OpenAI client to SentinelLM Gateway
 client = OpenAI(
     base_url="http://localhost:3000/v1",
-    api_key="sentinel_sk_dev_live_gateway_key"
+    api_key="<YOUR_SENTINEL_GATEWAY_API_KEY>"
 )
 
 try:
@@ -117,7 +117,7 @@ except Exception as e:
 // Point standard OpenAI SDK to SentinelLM Gateway
 const client = new OpenAI({
   baseURL: 'http://localhost:3000/v1',
-  apiKey: 'sentinel_sk_dev_live_gateway_key',
+  apiKey: '<YOUR_SENTINEL_GATEWAY_API_KEY>',
 });
 
 async function main() {
@@ -135,7 +135,7 @@ async function main() {
 main();`;
 
   const curlSnippet = `curl -X POST http://localhost:3000/v1/chat/completions \\
-  -H "Authorization: Bearer sentinel_sk_dev_live_gateway_key" \\
+  -H "Authorization: Bearer <YOUR_SENTINEL_GATEWAY_API_KEY>" \\
   -H "Content-Type: application/json" \\
   -d '{
     "model": "nvidia-chat",

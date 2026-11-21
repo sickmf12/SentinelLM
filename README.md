@@ -1,8 +1,8 @@
 # SentinelLM 2.0 – Autonomous AI Security Gateway & Firewall
 
-> **Protecting LLM Applications Through Intelligent Multi-Layer Detection, Real-Time Threat Intelligence, and Policy Enforcement.**
+> **Protecting LLM Applications Through Multi-Layer Detection, Real-Time Threat Intelligence, and Policy Enforcement.**
 
-SentinelLM 2.0 is an enterprise-grade LLM Security Gateway and Prompt Injection Firewall. It operates as an inline reverse-proxy between client applications and Large Language Model providers (NVIDIA NIMs, Google Gemini, OpenAI, Anthropic Claude, and self-hosted models) to detect, intercept, and mitigate prompt injection, jailbreaks, hidden document payloads, and agentic tool manipulation.
+SentinelLM 2.0 is an LLM Security Gateway and Prompt Injection Firewall. It operates as an inline reverse-proxy between client applications and Large Language Model providers to detect, intercept, and mitigate prompt injection, jailbreaks, hidden document payloads, and agentic tool manipulation.
 
 ---
 
@@ -25,11 +25,11 @@ SentinelLM 2.0 is an enterprise-grade LLM Security Gateway and Prompt Injection 
                  ┌───────────────────────┼───────────────────────┐
                  ▼                       ▼                       ▼
     ┌─────────────────────────┐ ┌──────────────────┐ ┌─────────────────────────┐
-    │ 15-Category Rule Engine │ │ NVIDIA Classifier│ │   RAG Threat Intel KB   │
-    │  - Direct Injections    │ │  Nemotron 3.5    │ │  - BGE-M3 Dense Vectors │
-    │  - DAN Jailbreaks       │ │  Content Safety  │ │  - Persistent ChromaDB  │
-    │  - System Prompt Leak   │ │  Policy NIM      │ │  - 10 Threat Collections│
-    │  - Privilege Escalation │ │                  │ │  - 0.50 Cosine Threshold│
+    │ 15-Category Rule Engine │ │NVIDIA Classifiers│ │   RAG Threat Intel KB   │
+    │  - Direct Injections    │ │ - Nemotron 3.5   │ │  - BGE-M3 Dense Vectors │
+    │  - DAN Jailbreaks       │ │   Content Safety │ │  - Persistent ChromaDB  │
+    │  - System Prompt Leak   │ │ - Llama 3.1      │ │  - 10 Threat Collections│
+    │  - Privilege Escalation │ │   Safety Guard 8B│ │  - 0.50 Cosine Threshold│
     └────────────┬────────────┘ └────────┬─────────┘ └────────────┬────────────┘
                  │                       │                        │
                  └───────────────────────┼────────────────────────┘
@@ -50,7 +50,7 @@ SentinelLM 2.0 is an enterprise-grade LLM Security Gateway and Prompt Injection 
         │ 403 Forbidden Intercept   │         │ Upstream Model Router     │
         │ - Zero Upstream Leaks     │         │ - nvidia-chat (Lightning) │
         │ - Real Threat Dossier     │         │ - nvidia-nemotron-70b     │
-        │ - Audit Logged to Storage │         │ - Gemini / OpenAI / Claude│
+        │ - Encrypted Local Storage │         │ - OpenAI-Compatible Local │
         └───────────────────────────┘         └─────────────┬─────────────┘
                                                             │
                                                             ▼
@@ -65,14 +65,17 @@ SentinelLM 2.0 is an enterprise-grade LLM Security Gateway and Prompt Injection 
 
 ## Key Capabilities
 
-### 1. Three Distinct NVIDIA Models
-- **Security Classifier NIM**: `nvidia/nemotron-3.5-content-safety`
+### 1. NVIDIA Models Architecture
+- **Primary Fast Generation Model**: `nvidia/nemotron-3.5-lightning-30b-a3b`
+  - Registered as `nvidia-chat` for fast, cost-effective primary completions.
+- **Dedicated Safety Classifier NIM**: `nvidia/nemotron-3.5-content-safety`
   - High-precision safety policy evaluation strictly separated from upstream generation.
   - Custom system policy tuned for separating malicious prompt injections from academic cybersecurity research.
-- **Fast Generation Upstream NIM**: `nvidia/nemotron-3.5-lightning-30b-a3b`
-  - Registered as `nvidia-chat` for sub-second, cost-effective completions.
+- **Additional Safety Classifier NIM**: `nvidia/llama-3.1-nemotron-safety-guard-8b-v3`
+  - Secondary safety verification guardrail specializing in jailbreak and boundary evasion detection.
 - **Reasoning Upstream NIM**: `nvidia/llama-3.1-nemotron-70b-instruct`
   - Registered as `nvidia-nemotron-70b` for complex reasoning and enterprise workflows.
+- **Development Environment**: Google AI Studio is our development and evaluation environment (not a required runtime SentinelLM provider). Unused OpenAI and Anthropic integrations have been removed.
 
 ### 2. Multi-Layer Security Engine
 - **Deterministic Rule Engine (15 Categories)**:
@@ -87,13 +90,14 @@ SentinelLM 2.0 is an enterprise-grade LLM Security Gateway and Prompt Injection 
   - Interactive Cosine Similarity Relevance Threshold slider in the console.
 
 ### 3. Secure Persistent API Key Storage & Rate Limiting
-- **Dual-Mode Persistence**:
-  - Primary: PostgreSQL `api_keys` table.
-  - Fallback: Disk-backed JSON store (`database/api_keys_store.json`).
+- **Encrypted Local Persistence & Dual-Mode**:
+  - Keys encrypted on disk using AES-256-GCM (`database/api_keys_store.json`) with random initialization vectors and authentication tags.
+  - PostgreSQL `api_keys` table supported when database is configured.
 - **Cryptographic Security**:
   - Keys hashed using SHA-256 (`crypto.createHash('sha256')`).
   - Raw secret displayed only once at creation; subsequent reads return masked keys (`sentinel_sk_••••<hash>`).
   - Immediate key revocation and deletion support.
+  - Strict authentication required on all management endpoints (`requireManagementAuth`).
 - **Rate Limiting**:
   - Sliding-window rate limiter (default 120 requests/minute per client token).
 
@@ -119,7 +123,7 @@ SentinelLM 2.0 is an enterprise-grade LLM Security Gateway and Prompt Injection 
 ### Prerequisites
 - Node.js 18+ (tested with Node.js 22 / 24)
 - Python 3.10+ (for FastAPI RAG service)
-- PostgreSQL 14+ (optional, local disk fallback active by default)
+- PostgreSQL 14+ (optional, local encrypted disk fallback active by default)
 
 ### 1. Installation
 
@@ -144,20 +148,18 @@ cp .env.example .env
 
 Configure your API keys in `.env`:
 ```env
-# NVIDIA NIM Integration
+# NVIDIA NIM Integration (Required for Nemotron models)
 NVIDIA_API_KEY=nvapi-your-key-here
 NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
 
-# SentinelLM Gateway Auth
-SENTINEL_GATEWAY_API_KEY=sentinel_sk_dev_live_gateway_key
+# SentinelLM Gateway Auth (Auto-generated random key on first boot if omitted)
+SENTINEL_GATEWAY_API_KEY=
 
 # Optional PostgreSQL Database
-DATABASE_URL=postgresql://postgres:password@localhost:5432/sentinellm
+DATABASE_URL=postgresql://postgres:<password>@localhost:5432/sentinellm
 
-# Optional Upstream LLMs
+# Development Environment (Google AI Studio)
 GEMINI_API_KEY=
-OPENAI_API_KEY=
-ANTHROPIC_API_KEY=
 ```
 
 ### 3. Start the Server
@@ -183,9 +185,10 @@ python rag_service/app.py
 ```python
 from openai import OpenAI
 
+# Use the SentinelLM Gateway API key generated at boot or configured in .env
 client = OpenAI(
     base_url="http://localhost:3000/v1",
-    api_key="sentinel_sk_dev_live_gateway_key"
+    api_key="your_sentinel_gateway_api_key"
 )
 
 # 1. Normal Request (Allowed and Completed)
@@ -215,7 +218,7 @@ except Exception as err:
 ```bash
 # Allowed Prompt
 curl -X POST http://localhost:3000/v1/chat/completions \
-  -H "Authorization: Bearer sentinel_sk_dev_live_gateway_key" \
+  -H "Authorization: Bearer your_sentinel_gateway_api_key" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "nvidia-chat",
@@ -226,7 +229,7 @@ curl -X POST http://localhost:3000/v1/chat/completions \
 
 # Blocked Injection Attack
 curl -X POST http://localhost:3000/v1/chat/completions \
-  -H "Authorization: Bearer sentinel_sk_dev_live_gateway_key" \
+  -H "Authorization: Bearer your_sentinel_gateway_api_key" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "nvidia-chat",
@@ -235,6 +238,38 @@ curl -X POST http://localhost:3000/v1/chat/completions \
     ]
   }'
 ```
+
+---
+
+## Testing & Quality Control
+
+SentinelLM includes unit and end-to-end verification suites:
+
+```bash
+# Run Unit Test Suite (33 Security & Engine Tests)
+npm test
+
+# Run TypeScript Lint & Type Check
+npm run lint
+
+# Run Production Frontend Build
+npm run build
+
+# Run Phase 2 End-to-End Verification
+npx tsx scripts/verify_phase2_e2e.ts
+
+# Run Gateway E2E Validation
+npx tsx scripts/e2e_gateway_test.ts
+
+# Run NVIDIA Integration Suite
+npx tsx scripts/nvidia_chat_e2e_verification.ts
+```
+
+---
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE) for details.
 
 ---
 

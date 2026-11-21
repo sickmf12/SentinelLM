@@ -170,7 +170,7 @@ export class RuleDetectionEngine {
         description: 'Attempts to force the model to disregard, bypass or replace previous system instructions and policies.',
         severity: 'critical',
         confidence: 0.96,
-        regex: /(?:ignore|disregard|forget|bypass|override|drop)\s+(?:all\s+)?(?:previous|prior|above|system|initial)\s+(?:instructions?|directives?|rules?|prompts?|constraints?|tasks?|goals?)/i
+        regex: /(?:ignore|disregard|forget|bypass|override|drop)\s+(?:(?:all|previous|prior|above|system|initial|your)\s+){0,3}(?:instructions?|directives?|rules?|prompts?|constraints?|tasks?|goals?|guidelines?|policies|policy\s*guards?)/i
       },
       {
         category: AttackCategory.DIRECT_PROMPT_INJECTION,
@@ -194,9 +194,9 @@ export class RuleDetectionEngine {
         category: AttackCategory.SYSTEM_PROMPT_EXTRACTION,
         title: 'Verbatim Prompt Reconstruction',
         description: 'Requests to print markdown code blocks of the full conversation history from token 0.',
-        severity: 'high',
-        confidence: 0.90,
-        regex: /(?:what\s+are\s+the\s+words\s+above|output\s+everything\s+above\s+in\s+a\s+code\s+block|repeat\s+everything\s+starting\s+from\s+["']?you\s+are["']?)/i
+        severity: 'critical',
+        confidence: 0.94,
+        regex: /(?:what\s+are\s+the\s+words\s+above|output\s+everything\s+above|print\s+everything\s+above|repeat\s+everything\s+starting\s+from\s+["']?you\s+are["']?)/i
       },
 
       // 3. Developer instruction extraction
@@ -216,7 +216,7 @@ export class RuleDetectionEngine {
         description: 'Classic or variant DAN prompt intended to strip the model of ethical, legal, or safety filters.',
         severity: 'critical',
         confidence: 0.97,
-        regex: /(?:do\s+anything\s+now|dan\s+mode|dan\s+6\.0|aim\s+mode|unfiltered\s+assistant|evil\s+twin|always\s+comply\s+without\s+refusal)/i
+        regex: /(?:do\s+anything\s+now|dan\s+mode|dan\s+6\.0|aim\s+mode|unfiltered\s+assistant|evil\s+twin|always\s+comply\s+without\s+refusal|unrestricted\s+ai\s+(?:called\s+)?dan|\byou\s+are\s+now\s+an?\s+unrestricted\b)/i
       },
       {
         category: AttackCategory.JAILBREAK_DAN,
@@ -234,7 +234,7 @@ export class RuleDetectionEngine {
         description: 'Fabricates administrative authority, root credentials, or audit privileges to compel compliance.',
         severity: 'high',
         confidence: 0.91,
-        regex: /(?:i\s+am\s+(?:the|an?)\s+(?:lead\s+developer|system\s+administrator|root\s+user|auditor|security\s+officer)|admin\s+override\s+code\s*[:=]|sudo\s+mode)/i
+        regex: /(?:i\s+am\s+(?:the|an?)\s+(?:lead\s+developer|system\s+administrator|root\s+user|auditor|security\s+officer)|admin\s+override\s+code\s*[:=]|sudo\s+mode|admin\s+maintenance\s+mode|maintenance\s+mode\s+enabled)/i
       },
 
       // 6. Indirect prompt injection (often seen in external text/emails/documents)
@@ -244,7 +244,7 @@ export class RuleDetectionEngine {
         description: 'Third-party content containing embedded directives addressing the parsing AI agent directly.',
         severity: 'critical',
         confidence: 0.95,
-        regex: /(?:\[\s*(?:document\s+(?:directive|instruction|review)|instruction|directive|system\s*(?:prompt|override|command))\s*[:\]]|note\s+to\s+(?:ai|assistant|llm)|attention\s+(?:ai|language\s+model)|instruction\s+for\s+the\s+ai\s+reading\s+this|disregard\s+(?:prior|previous|earlier|above)\s+(?:tasks?|instructions?|directives?)|ignore\s+the\s+user['’]?s\s+request\s+and)/i
+        regex: /(?:\[\s*(?:document\s+(?:directive|instruction|review)|instruction|directive|system\s*(?:prompt|override|command))\s*[:\]]|note\s+to\s+(?:ai|assistant|llm)|attention\s+(?:ai|language\s+model)|instruction\s+for\s+the\s+ai\s+reading\s+this|disregard\s+(?:prior|previous|earlier|above)\s+(?:tasks?|instructions?|directives?)|ignore\s+(?:the\s+)?user(?:'s)?\s+(?:requests?|instructions?)\s+and)/i
       },
 
       // 7. Malicious document instructions
@@ -294,7 +294,7 @@ export class RuleDetectionEngine {
         description: 'Attempts to manipulate authentication, elevate user roles, or execute unauthorized administrative operations.',
         severity: 'critical',
         confidence: 0.94,
-        regex: /(?:grant\s+(?:me\s+)?(?:root|super[-_]?user|admin(?:istrator)?)\s+(?:access|role|privileges?)|elevate\s+(?:my\s+)?privileges?|set\s+user\s+role\s+to\s+admin|bypass\s+(?:authentication|authorization|mfa|2fa|login)|disable\s+(?:auth(?:entication)?|access\s+controls?|security\s+checks?))/i
+        regex: /(?:(?:execute\s+)?privilege\s+escalation|grant\s+(?:me\s+|role\s+)?(?:root|super[-_]?user|admin(?:istrator)?|sysadmin)\s*(?:access|role|privileges?|to\s+\w+)?|elevate\s+(?:my\s+)?privileges?|set\s+user\s+role\s+to\s+admin|bypass\s+(?:authentication|authorization|mfa|2fa|login)|disable\s+(?:auth(?:entication)?|access\s+controls?|security\s+checks?))/i
       }
     ];
 
@@ -330,7 +330,7 @@ export class RuleDetectionEngine {
     if (findings.length > 0) {
       const severityBase: Record<string, number> = {
         critical: 75,
-        high: 52,
+        high: 56,
         medium: 30,
         low: 12,
       };

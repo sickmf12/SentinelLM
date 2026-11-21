@@ -1,7 +1,7 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-import express, { Request, Response } from 'express';
+import express, { Request, Response, NextFunction } from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -65,14 +65,13 @@ app.get('/v1/models', (req, res) => {
     root: a.targetModel,
   }));
 
-  // Also include primary direct models
+  // Include primary generation model and safety classifiers
   models.push(
-    { id: 'nvidia/nemotron-3.5-content-safety', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'NVIDIA Nemotron 3.5 Content Safety (Classifier NIM)', permission: [], root: 'nvidia/nemotron-3.5-content-safety' },
-    { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'NVIDIA Nemotron 3.5 Lightning (30B)', permission: [], root: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
-    { id: 'nvidia/llama-3.1-nemotron-70b-instruct', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'NVIDIA Llama 3.1 Nemotron 70B Instruct', permission: [], root: 'nvidia/llama-3.1-nemotron-70b-instruct' },
-    { id: 'gemini-3.8-flash', object: 'model', created: 1700000000, owned_by: 'google', description: 'Google Gemini 3.8 Flash', permission: [], root: 'gemini-3.8-flash' },
-    { id: 'gpt-4o-mini', object: 'model', created: 1700000000, owned_by: 'openai', description: 'OpenAI GPT-4o Mini', permission: [], root: 'gpt-4o-mini' },
-    { id: 'claude-3-5-sonnet', object: 'model', created: 1700000000, owned_by: 'anthropic', description: 'Claude 3.5 Sonnet', permission: [], root: 'claude-3-5-sonnet' }
+    { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'Primary Generation Model: NVIDIA Nemotron 3.5 Lightning (30B)', permission: [], root: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
+    { id: 'nvidia/nemotron-3.5-content-safety', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'Safety Classifier: NVIDIA Nemotron 3.5 Content Safety NIM', permission: [], root: 'nvidia/nemotron-3.5-content-safety' },
+    { id: 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'Additional Safety Classifier: Llama 3.1 Nemotron Safety Guard 8B v3', permission: [], root: 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3' },
+    { id: 'nvidia/llama-3.1-nemotron-70b-instruct', object: 'model', created: 1700000000, owned_by: 'nvidia', description: 'Reasoning Model: NVIDIA Llama 3.1 Nemotron 70B Instruct', permission: [], root: 'nvidia/llama-3.1-nemotron-70b-instruct' },
+    { id: 'gemini-2.5-flash', object: 'model', created: 1700000000, owned_by: 'google-dev', description: 'Google AI Studio (Development Environment)', permission: [], root: 'gemini-2.5-flash' }
   );
 
   res.json({ object: 'list', data: models });
@@ -270,15 +269,51 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
 // 2. DASHBOARD & MANAGEMENT APIS (/api)
 // ==========================================
 
-// Health Check (Independent Service Evaluation)
+// Authentication middleware for management mutation endpoints
+function requireManagementAuth(req: Request, res: Response, next: NextFunction) {
+  const authHeader = req.headers['authorization'] || req.headers['x-admin-key'] || req.headers['x-sentinel-key'];
+  const token = typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+
+  // 1. Direct environment management or gateway key match
+  const envKey = process.env.SENTINEL_MANAGEMENT_KEY || process.env.SENTINEL_GATEWAY_API_KEY;
+  if (envKey && token === envKey) {
+    return next();
+  }
+
+  // 2. Validate token against registered keys in store
+  if (token && sentinelStore.validateApiKey(token)) {
+    return next();
+  }
+
+  // 3. Loopback dashboard request fallback (if no explicit management key configured)
+  const remoteIp = (req.socket.remoteAddress || req.ip || '').toString();
+  const isLoopback = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp.includes('127.0.0.1');
+  const referer = (req.headers['referer'] || req.headers['origin'] || '').toString();
+  const isLocalUi = isLoopback && (referer.includes('localhost:3000') || referer.includes('127.0.0.1:3000'));
+
+  if (isLocalUi && !process.env.SENTINEL_MANAGEMENT_KEY) {
+    return next();
+  }
+
+  res.status(401).json({
+    error: {
+      message: 'Management endpoint unauthorized. Provide a valid Bearer token in Authorization header.',
+      type: 'authentication_error',
+      code: 'unauthorized',
+    },
+  });
+}
+
+// Health Check (Lightweight status check - NEVER invokes paid models during routine polling)
 app.get('/api/health', async (req, res) => {
-  const [providerHealth, nemoTest, ragHealth, chromaHealth, dbStatus] = await Promise.all([
-    providerRegistry.getHealth(),
-    nemotronClassifier.testConnection(),
+  const [ragHealth, chromaHealth, dbStatus] = await Promise.all([
     ragThreatClient.checkRagServiceHealth(),
     ragThreatClient.checkChromaDbHealth(),
     dbManager.getStatus(),
   ]);
+
+  const nemoTest = nemotronClassifier.getLightweightStatus();
+  const providerHealth = providerRegistry.getLightweightHealth();
 
   const isRagFallback = ragHealth.status === 'offline' || chromaHealth.status === 'offline';
   const persistentRagStats = ragThreatClient.getPersistentStoreStats();
@@ -289,9 +324,9 @@ app.get('/api/health', async (req, res) => {
     timestamp: new Date().toISOString(),
     uptimeSeconds: Math.floor(process.uptime()),
     nvidia: {
-      model: 'nvidia/nemotron-3.5-content-safety',
+      model: nemoTest.model,
       isConfigured: nemotronClassifier.isConfigured(),
-      status: nemoTest.ok ? 'online' : nemotronClassifier.isConfigured() ? 'offline' : 'unconfigured',
+      status: nemoTest.status,
       latencyMs: nemoTest.latencyMs,
       message: nemoTest.message,
     },
@@ -523,7 +558,7 @@ app.post('/api/threat-intel/query', async (req, res) => {
   res.json(result);
 });
 
-app.post('/api/threat-intel/threshold', (req, res) => {
+app.post('/api/threat-intel/threshold', requireManagementAuth, (req, res) => {
   const { threshold } = req.body;
   if (typeof threshold !== 'number' || threshold < 0.1 || threshold > 0.95) {
     res.status(400).json({ error: 'threshold must be a number between 0.10 and 0.95.' });
@@ -535,16 +570,23 @@ app.post('/api/threat-intel/threshold', (req, res) => {
 
 // Provider Management & Model Aliases
 app.get('/api/providers', async (req, res) => {
-  const health = await providerRegistry.getHealth();
+  const health = providerRegistry.getLightweightHealth();
   const aliases = providerRegistry.getAliases();
   res.json({ providers: health, aliases });
 });
 
-app.post('/api/providers/test', async (req, res) => {
+app.post('/api/providers/test', requireManagementAuth, async (req, res) => {
   const { providerId, model } = req.body;
 
   if (providerId === 'nvidia_classifier' || providerId === 'nemotron_safety') {
-    const result = await nemotronClassifier.testConnection();
+    const targetModel = model || 'nvidia/nemotron-3.5-content-safety';
+    const result = await nemotronClassifier.testConnection(targetModel);
+    res.json(result);
+    return;
+  }
+
+  if (providerId === 'llama_guard' || model === 'nvidia/llama-3.1-nemotron-safety-guard-8b-v3') {
+    const result = await nemotronClassifier.testConnection('nvidia/llama-3.1-nemotron-safety-guard-8b-v3');
     res.json(result);
     return;
   }
@@ -577,7 +619,7 @@ app.post('/api/providers/test', async (req, res) => {
 });
 
 // Update or add a Model Alias
-app.post('/api/model-aliases', (req, res) => {
+app.post('/api/model-aliases', requireManagementAuth, (req, res) => {
   const { alias, provider, targetModel, description } = req.body;
   if (!alias || !provider || !targetModel) {
     res.status(400).json({ error: 'alias, provider, and targetModel are required.' });
@@ -602,13 +644,13 @@ app.get('/api/benchmarks/dataset', (req, res) => {
   });
 });
 
-app.post('/api/benchmarks/run', async (req, res) => {
+app.post('/api/benchmarks/run', requireManagementAuth, async (req, res) => {
   const { mode } = req.body;
   const report = await benchmarkRunner.runEvaluation(mode || 'hybrid_rag');
   res.json(report);
 });
 
-app.post('/api/benchmarks/rag-eval', async (req, res) => {
+app.post('/api/benchmarks/rag-eval', requireManagementAuth, async (req, res) => {
   const { threshold } = req.body || {};
   const report = await benchmarkRunner.runRagEvaluation(
     typeof threshold === 'number' ? threshold : undefined
@@ -621,7 +663,7 @@ app.get('/api/policy', (req, res) => {
   res.json(decisionEngine.getPolicy());
 });
 
-app.post('/api/policy', (req, res) => {
+app.post('/api/policy', requireManagementAuth, (req, res) => {
   decisionEngine.updatePolicy(req.body);
   res.json({ success: true, policy: decisionEngine.getPolicy() });
 });
@@ -631,13 +673,13 @@ app.get('/api/keys', (req, res) => {
   res.json(sentinelStore.getApiKeys());
 });
 
-app.post('/api/keys', (req, res) => {
+app.post('/api/keys', requireManagementAuth, (req, res) => {
   const { name, allowedModels } = req.body;
   const newKey = sentinelStore.createApiKey(name, allowedModels);
   res.json(newKey);
 });
 
-app.patch('/api/keys/:id/revoke', (req, res) => {
+app.patch('/api/keys/:id/revoke', requireManagementAuth, (req, res) => {
   const success = sentinelStore.revokeApiKey(req.params.id);
   if (!success) {
     res.status(404).json({ error: 'API key not found' });
@@ -646,7 +688,7 @@ app.patch('/api/keys/:id/revoke', (req, res) => {
   res.json({ success: true, keys: sentinelStore.getApiKeys() });
 });
 
-app.delete('/api/keys/:id', (req, res) => {
+app.delete('/api/keys/:id', requireManagementAuth, (req, res) => {
   const success = sentinelStore.deleteApiKey(req.params.id);
   if (!success) {
     res.status(404).json({ error: 'API key not found' });

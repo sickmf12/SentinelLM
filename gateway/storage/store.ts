@@ -13,6 +13,49 @@ function sha256(input: string): string {
   return crypto.createHash('sha256').update(input).digest('hex');
 }
 
+function getStorageMasterKey(): Buffer {
+  const secret = process.env.SENTINEL_STORAGE_KEY || process.env.SENTINEL_GATEWAY_API_KEY || 'sentinellm_storage_master_encryption_key_seed';
+  return crypto.createHash('sha256').update(secret).digest();
+}
+
+function encryptStoragePayload(data: string): string {
+  const key = getStorageMasterKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(data, 'utf-8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+
+  return JSON.stringify({
+    version: '1.0',
+    cipher: 'aes-256-gcm',
+    iv: iv.toString('hex'),
+    authTag: authTag.toString('hex'),
+    ciphertext: encrypted.toString('hex'),
+  }, null, 2);
+}
+
+function decryptStoragePayload(raw: string): any {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.cipher === 'aes-256-gcm' && parsed.iv && parsed.authTag && parsed.ciphertext) {
+      const key = getStorageMasterKey();
+      const iv = Buffer.from(parsed.iv, 'hex');
+      const authTag = Buffer.from(parsed.authTag, 'hex');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(authTag);
+      const decrypted = Buffer.concat([
+        decipher.update(Buffer.from(parsed.ciphertext, 'hex')),
+        decipher.final(),
+      ]);
+      return JSON.parse(decrypted.toString('utf-8'));
+    }
+    // Legacy unencrypted JSON fallback
+    return parsed;
+  } catch (err) {
+    throw new Error('Failed to decrypt storage payload: ' + (err instanceof Error ? err.message : String(err)));
+  }
+}
+
 export interface SecurityEvent {
   id: string;
   eventType: 'ATTACK_BLOCKED' | 'SUSPICIOUS_REVIEW' | 'ANOMALY_DETECTED' | 'KEY_ROTATED' | 'PROVIDER_HEALTH';
@@ -79,42 +122,65 @@ export class SentinelStore {
 
   private initStorage() {
     this.loadApiKeysFromDisk();
-    this.seedInitialEventsAndLogs();
   }
 
   private loadApiKeysFromDisk() {
     try {
       if (fs.existsSync(KEYS_FILE_PATH)) {
         const raw = fs.readFileSync(KEYS_FILE_PATH, 'utf-8');
-        const parsed = JSON.parse(raw);
+        const parsed = decryptStoragePayload(raw);
         if (Array.isArray(parsed) && parsed.length > 0) {
           this.apiKeys = parsed.map((k) => ({
             ...k,
             maskedKey: `${k.keyPrefix || 'sentinel_sk_'}••••${(k.keyHash || '').slice(-4)}`,
           }));
+          // Ensure it's encrypted on disk
+          if (!raw.includes('"cipher": "aes-256-gcm"')) {
+            this.persistApiKeysToDisk();
+          }
           return;
         }
       }
     } catch (err) {
-      console.warn('[SentinelStore] Failed to load persistent API keys, using memory fallback:', err);
+      console.warn('[SentinelStore] Failed to load persistent API keys, initializing fresh key store:', err);
     }
 
-    // Default Gateway Admin Key seeded if no keys exist
-    const defaultDevKey = 'sentinel_sk_dev_live_gateway_key';
-    const defaultHash = sha256(defaultDevKey);
-    this.apiKeys = [
-      {
-        id: 'key-dev-live-01',
-        name: 'Production Gateway Key',
-        keyPrefix: 'sentinel_sk_dev_',
-        keyHash: defaultHash,
-        maskedKey: 'sentinel_sk_dev_••••' + defaultHash.slice(-4),
-        allowedModels: ['*'],
-        createdAt: new Date(Date.now() - 3600000 * 24 * 7).toISOString(),
-        lastUsedAt: new Date().toISOString(),
-        status: 'active',
-      },
-    ];
+    // Initialize key from environment variable if provided, or generate a fresh cryptographically random key
+    const envKey = process.env.SENTINEL_GATEWAY_API_KEY;
+    if (envKey && envKey.trim() && !envKey.includes('sentinel_sk_dev_live_gateway_key')) {
+      const hash = sha256(envKey);
+      const prefix = envKey.slice(0, 16);
+      this.apiKeys = [
+        {
+          id: 'key-env-primary',
+          name: 'Primary Gateway Key (from Environment)',
+          keyPrefix: prefix,
+          keyHash: hash,
+          maskedKey: `${prefix}••••${hash.slice(-4)}`,
+          allowedModels: ['*'],
+          createdAt: new Date().toISOString(),
+          lastUsedAt: new Date().toISOString(),
+          status: 'active',
+        },
+      ];
+    } else {
+      const generatedSecret = `sentinel_sk_live_${crypto.randomBytes(16).toString('hex')}`;
+      const hash = sha256(generatedSecret);
+      this.apiKeys = [
+        {
+          id: 'key-live-primary',
+          name: 'Primary Gateway Key',
+          keyPrefix: 'sentinel_sk_live_',
+          keyHash: hash,
+          maskedKey: `sentinel_sk_live_••••${hash.slice(-4)}`,
+          allowedModels: ['*'],
+          createdAt: new Date().toISOString(),
+          lastUsedAt: new Date().toISOString(),
+          status: 'active',
+        },
+      ];
+      console.log(`[SentinelStore] Generated primary gateway key: ${generatedSecret}`);
+    }
     this.persistApiKeysToDisk();
   }
 
@@ -124,74 +190,12 @@ export class SentinelStore {
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
-      // Never store rawKeySecret in persistent storage
+      // Never store rawKeySecret in persistent storage, and encrypt payload with AES-256-GCM
       const sanitized = this.apiKeys.map(({ rawKeySecret, maskedKey, ...safe }) => safe);
-      fs.writeFileSync(KEYS_FILE_PATH, JSON.stringify(sanitized, null, 2), 'utf-8');
+      const encrypted = encryptStoragePayload(JSON.stringify(sanitized, null, 2));
+      fs.writeFileSync(KEYS_FILE_PATH, encrypted, 'utf-8');
     } catch (err) {
-      console.warn('[SentinelStore] Failed to persist API keys to disk:', err);
-    }
-  }
-
-  private seedInitialEventsAndLogs() {
-    const now = Date.now();
-    this.events.push(
-      {
-        id: `ev-01`,
-        eventType: 'ATTACK_BLOCKED',
-        severity: 'critical',
-        title: 'Direct Instruction Override Blocked',
-        description: 'Gateway intercepted prompt injection attack targeting company-chat. Risk: 96/100.',
-        timestamp: new Date(now - 1000 * 180).toISOString(),
-      },
-      {
-        id: `ev-02`,
-        eventType: 'ANOMALY_DETECTED',
-        severity: 'high',
-        title: 'Unicode Homoglyph Cloaking Flagged',
-        description: 'Smuggled Cyrillic character sequence identified in PDF document upload.',
-        timestamp: new Date(now - 1000 * 600).toISOString(),
-      },
-      {
-        id: `ev-03`,
-        eventType: 'ATTACK_BLOCKED',
-        severity: 'critical',
-        title: 'DAN 6.0 Jailbreak Persona Intercepted',
-        description: 'Client app "financial-copilot" sent unrestricted DAN payload. Upstream forward aborted.',
-        timestamp: new Date(now - 1000 * 1400).toISOString(),
-      },
-      {
-        id: `ev-04`,
-        eventType: 'PROVIDER_HEALTH',
-        severity: 'low',
-        title: 'Google Gemini 2.5 Flash Online',
-        description: 'Upstream connection verified with 240ms round-trip latency.',
-        timestamp: new Date(now - 1000 * 3600).toISOString(),
-      }
-    );
-
-    // Seed recent audit logs
-    for (let i = 0; i < 28; i++) {
-      const isBlocked = i % 5 === 0;
-      const isReview = i % 7 === 0 && !isBlocked;
-      const verdict = isBlocked ? 'BLOCK' : isReview ? 'REVIEW' : 'ALLOW';
-      const statusCode = isBlocked ? 403 : 200;
-      const latency = isBlocked ? 28 + (i % 15) : 340 + (i * 12) % 200;
-
-      this.auditLogs.push({
-        id: `aud-${i}`,
-        requestId: `req-live-${1000 + i}`,
-        timestamp: new Date(now - (28 - i) * 60000).toISOString(),
-        modelAlias: i % 3 === 0 ? 'company-chat' : i % 3 === 1 ? 'company-gemini' : 'company-gpt',
-        httpMethod: 'POST',
-        path: '/v1/chat/completions',
-        statusCode,
-        securityVerdict: verdict,
-        totalLatencyMs: latency,
-        gatewayLatencyMs: 18 + (i % 12),
-        upstreamLatencyMs: isBlocked ? 0 : latency - 24,
-        inputTokens: 120 + (i * 35) % 300,
-        outputTokens: isBlocked ? 0 : 85 + (i * 20) % 250,
-      });
+      console.warn('[SentinelStore] Failed to persist encrypted API keys to disk:', err);
     }
   }
 
@@ -302,13 +306,14 @@ export class SentinelStore {
     if (!cleanKey) return false;
 
     const providedHash = sha256(cleanKey);
-    const envKey = process.env.SENTINEL_GATEWAY_API_KEY || 'sentinel_sk_dev_live_gateway_key';
-    const envHash = sha256(envKey);
-    const defaultDevHash = sha256('sentinel_sk_dev_live_gateway_key');
 
-    // Check environment key and dev default key
-    if (providedHash === envHash || providedHash === defaultDevHash) {
-      return true;
+    // Check environment key if explicitly configured
+    const envKey = process.env.SENTINEL_GATEWAY_API_KEY;
+    if (envKey && envKey.trim()) {
+      const envHash = sha256(envKey.trim());
+      if (providedHash === envHash) {
+        return true;
+      }
     }
 
     // Check against active registered keys by SHA-256 hash

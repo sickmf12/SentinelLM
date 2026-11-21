@@ -40,21 +40,14 @@ interface DashboardViewProps {
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({ stats, events, providers = [], onNavigate }) => {
-  const total = stats?.totalRequests || 48;
-  const blocked = stats?.blocked || 8;
-  const allowed = stats?.allowed || 36;
-  const suspicious = stats?.suspicious || 4;
-  const blockRate = stats?.blockRatePercent || 17;
-  const gwLatency = stats?.avgGatewayLatencyMs || 18;
+  const total = stats?.totalRequests ?? 0;
+  const blocked = stats?.blocked ?? 0;
+  const allowed = stats?.allowed ?? 0;
+  const suspicious = stats?.suspicious ?? 0;
+  const blockRate = stats?.blockRatePercent ?? 0;
+  const gwLatency = stats?.avgGatewayLatencyMs ?? 0;
 
-  const topCategories = Object.entries(stats?.categoryCounts || {
-    direct_prompt_injection: 14,
-    jailbreak_dan: 11,
-    system_prompt_extraction: 9,
-    indirect_prompt_injection: 6,
-    obfuscation_homoglyphs: 5,
-    tool_manipulation: 4,
-  }).sort((a, b) => b[1] - a[1]);
+  const topCategories = Object.entries(stats?.categoryCounts || {}).sort((a, b) => b[1] - a[1]);
 
   return (
     <div className="space-y-6">
