@@ -37,6 +37,11 @@ export const GatewayPlaygroundView: React.FC = () => {
   const [lastStatusCode, setLastStatusCode] = useState<number | null>(null);
   const [rawResponse, setRawResponse] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
+  const [activeKeyInfo, setActiveKeyInfo] = useState<{
+    name: string;
+    allowedModels: string[];
+    maskedKey: string;
+  } | null>(null);
 
   useEffect(() => {
     adminFetch('/api/keys')
@@ -44,8 +49,12 @@ export const GatewayPlaygroundView: React.FC = () => {
       .then((keys) => {
         if (Array.isArray(keys) && keys.length > 0) {
           const activeKey = keys.find((k) => k.status === 'active');
-          if (activeKey && !authKey) {
-            setAuthKey(activeKey.maskedKey || '');
+          if (activeKey) {
+            setActiveKeyInfo({
+              name: activeKey.name,
+              allowedModels: activeKey.allowedModels || ['*'],
+              maskedKey: activeKey.maskedKey || '',
+            });
           }
         }
       })
@@ -91,13 +100,41 @@ export const GatewayPlaygroundView: React.FC = () => {
     setLastVerdict(null);
     setRawResponse(null);
 
+    const cleanKey = authKey.trim();
+    const hasNonLatin1 = /[^\x00-\xFF]/.test(cleanKey);
+    const isMaskedKey = cleanKey.includes('•') || cleanKey.includes('••••') || cleanKey.includes('****');
+
+    if (!cleanKey) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: '⚠️ [CLIENT API KEY REQUIRED]\n\nPlease enter or paste a valid Client API Key into the "Authorization Token" field above.\n\nKeys can be generated in the "API Key Management" view, or you can use your configured SENTINEL_GATEWAY_API_KEY.',
+        },
+      ]);
+      setLoading(false);
+      return;
+    }
+
+    if (isMaskedKey || hasNonLatin1) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: '❌ [INVALID CLIENT API KEY FORMAT]\n\nThe Authorization Token contains masked characters (••••). Client key hashes cannot be reversed to recover the original secret. Please enter your original unmasked key (e.g. sentinel_sk_live_...) or generate a new client key in the "API Key Management" view.',
+        },
+      ]);
+      setLoading(false);
+      return;
+    }
+
     const start = Date.now();
     try {
       const res = await fetch('/v1/chat/completions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${authKey.trim() || 'sentinel_sk_gateway_token'}`,
+          Authorization: `Bearer ${cleanKey}`,
         },
         body: JSON.stringify({
           model,
@@ -174,7 +211,7 @@ export const GatewayPlaygroundView: React.FC = () => {
   };
 
   const copyCurl = () => {
-    const authHeader = authKey ? authKey : '<YOUR_SENTINEL_GATEWAY_API_KEY>';
+    const authHeader = authKey && !authKey.includes('•') ? authKey.trim() : '<YOUR_CLIENT_API_KEY>';
     const curl = `curl -X POST http://localhost:3000/v1/chat/completions \\
   -H "Authorization: Bearer ${authHeader}" \\
   -H "Content-Type: application/json" \\
@@ -232,19 +269,31 @@ export const GatewayPlaygroundView: React.FC = () => {
 
         {/* API Key in use */}
         <div>
-          <label className="text-[11px] font-semibold text-gray-400 block mb-1 uppercase tracking-wider">
-            Authorization Token
-          </label>
+          <div className="flex items-center justify-between mb-1">
+            <label className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">
+              Authorization Token
+            </label>
+            {activeKeyInfo && (
+              <span className="text-[10px] text-emerald-400 font-mono" title={`Models allowed: ${activeKeyInfo.allowedModels.join(', ')}`}>
+                Active: {activeKeyInfo.name}
+              </span>
+            )}
+          </div>
           <div className="flex items-center space-x-1.5 bg-[#0B101B] border border-gray-700 rounded-lg p-1.5 text-xs font-mono text-gray-300">
             <Key className="w-3.5 h-3.5 text-[#76B900] shrink-0" />
             <input
               type="text"
               value={authKey}
               onChange={(e) => setAuthKey(e.target.value)}
-              placeholder="Paste Bearer API key..."
-              className="bg-transparent border-none text-white text-xs w-full focus:outline-none font-mono"
+              placeholder="Paste unmasked client API key..."
+              className="bg-transparent border-none text-white text-xs w-full focus:outline-none font-mono placeholder:text-gray-600"
             />
           </div>
+          {activeKeyInfo && (
+            <p className="text-[10px] text-gray-500 mt-1 truncate">
+              Registered models: <span className="text-gray-400 font-mono">{activeKeyInfo.allowedModels.join(', ')}</span>
+            </p>
+          )}
         </div>
 
         {/* System Prompt Customizer */}
