@@ -151,7 +151,7 @@ export const PromptScannerView: React.FC = () => {
       const res = await fetch('/api/scans', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type: 'text', content: textToScan }),
+        body: JSON.stringify({ type: 'prompt', content: textToScan }),
       });
 
       if (!res.ok) {
