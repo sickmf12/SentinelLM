@@ -11,6 +11,7 @@ import { AuditLogsView } from './components/views/AuditLogsView.tsx';
 import { TestLabView } from './components/views/TestLabView.tsx';
 import { PolicyEngineView } from './components/views/PolicyEngineView.tsx';
 import { ApiKeysView } from './components/views/ApiKeysView.tsx';
+import { adminFetch } from './services/adminAuth.ts';
 
 export default function App() {
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
@@ -23,12 +24,16 @@ export default function App() {
       const [hRes, sRes, eRes] = await Promise.all([
         fetch('/api/health'),
         fetch('/api/stats'),
-        fetch('/api/events'),
+        adminFetch('/api/events'),
       ]);
 
       if (hRes.ok) setHealth(await hRes.json());
       if (sRes.ok) setStats(await sRes.json());
-      if (eRes.ok) setEvents(await eRes.json());
+      if (eRes.ok) {
+        setEvents(await eRes.json());
+      } else {
+        setEvents([]);
+      }
     } catch {
       // ignore
     }

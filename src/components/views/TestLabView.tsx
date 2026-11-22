@@ -12,6 +12,7 @@ import {
   BarChart2,
   RefreshCw,
 } from 'lucide-react';
+import { adminFetch } from '../../services/adminAuth.ts';
 
 interface BenchmarkReport {
   mode: string;
@@ -51,7 +52,7 @@ export const TestLabView: React.FC = () => {
     setRunning(true);
     setError(null);
     try {
-      const res = await fetch('/api/benchmarks/run', {
+      const res = await adminFetch('/api/benchmarks/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode }),

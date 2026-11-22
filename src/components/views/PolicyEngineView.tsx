@@ -9,6 +9,7 @@ import {
   Lock,
   Layers,
 } from 'lucide-react';
+import { adminFetch } from '../../services/adminAuth.ts';
 
 interface PolicyConfig {
   blockThreshold: number;
@@ -28,9 +29,9 @@ export const PolicyEngineView: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(false);
 
   useEffect(() => {
-    fetch('/api/policy')
-      .then((res) => res.json())
-      .then((data) => setPolicy(data))
+    adminFetch('/api/policy')
+      .then((res) => res.ok ? res.json() : null)
+      .then((data) => { if (data) setPolicy(data); })
       .catch(() => {});
   }, []);
 
@@ -38,7 +39,7 @@ export const PolicyEngineView: React.FC = () => {
     setLoading(true);
     setSaved(false);
     try {
-      const res = await fetch('/api/policy', {
+      const res = await adminFetch('/api/policy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(policy),

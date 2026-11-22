@@ -12,13 +12,13 @@ import {
   Terminal,
 } from 'lucide-react';
 import { NvidiaCredentialsCard } from '../NvidiaCredentialsCard.tsx';
+import { adminFetch } from '../../services/adminAuth.ts';
 
 interface ClientApiKey {
   id: string;
   name: string;
   keyPrefix: string;
   rawKeySecret?: string;
-  keyHash: string;
   maskedKey?: string;
   allowedModels: string[];
   createdAt: string;
@@ -35,9 +35,11 @@ export const ApiKeysView: React.FC = () => {
 
   const fetchKeys = async () => {
     try {
-      const res = await fetch('/api/keys');
-      const data = await res.json();
-      setKeys(data || []);
+      const res = await adminFetch('/api/keys');
+      if (res.ok) {
+        const data = await res.json();
+        setKeys(Array.isArray(data) ? data : []);
+      }
     } catch {
       // ignore
     }
@@ -50,7 +52,7 @@ export const ApiKeysView: React.FC = () => {
   const handleCreateKey = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/keys', {
+      const res = await adminFetch('/api/keys', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: newKeyName || 'Client App', allowedModels: ['*'] }),
@@ -70,7 +72,7 @@ export const ApiKeysView: React.FC = () => {
 
   const handleRevokeKey = async (id: string) => {
     try {
-      const res = await fetch(`/api/keys/${id}/revoke`, { method: 'PATCH' });
+      const res = await adminFetch(`/api/keys/${id}/revoke`, { method: 'PATCH' });
       if (res.ok) fetchKeys();
     } catch {
       // ignore
@@ -79,7 +81,7 @@ export const ApiKeysView: React.FC = () => {
 
   const handleDeleteKey = async (id: string) => {
     try {
-      const res = await fetch(`/api/keys/${id}`, { method: 'DELETE' });
+      const res = await adminFetch(`/api/keys/${id}`, { method: 'DELETE' });
       if (res.ok) fetchKeys();
     } catch {
       // ignore

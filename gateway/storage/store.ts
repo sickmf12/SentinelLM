@@ -113,6 +113,18 @@ export interface ClientApiKey {
   status: 'active' | 'revoked';
 }
 
+export interface ClientApiKeyPublicMetadata {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  maskedKey: string;
+  allowedModels: string[];
+  createdAt: string;
+  lastUsedAt?: string;
+  status: 'active' | 'revoked';
+  rawKeySecret?: undefined;
+}
+
 export class SentinelStore {
   private scans: SecurityDecision[] = [];
   private events: SecurityEvent[] = [];
@@ -434,12 +446,11 @@ export class SentinelStore {
     return this.auditLogs.slice(0, limit);
   }
 
-  public getApiKeys(): ClientApiKey[] {
+  public getApiKeys(): ClientApiKeyPublicMetadata[] {
     return this.apiKeys.map((k) => ({
       id: k.id,
       name: k.name,
       keyPrefix: k.keyPrefix,
-      keyHash: k.keyHash,
       maskedKey: k.maskedKey || `${k.keyPrefix}••••${k.keyHash.slice(-4)}`,
       allowedModels: k.allowedModels,
       createdAt: k.createdAt,
@@ -448,19 +459,37 @@ export class SentinelStore {
     }));
   }
 
-  public validateApiKey(providedKey: string): boolean {
-    if (!providedKey) return false;
+  public authenticateInferenceKey(providedKey: string): { valid: boolean; key?: ClientApiKey; isMasterKey?: boolean } {
+    if (!providedKey) return { valid: false };
     const cleanKey = providedKey.replace(/^Bearer\s+/i, '').trim();
-    if (!cleanKey) return false;
+    if (!cleanKey) return { valid: false };
+
+    // Explicitly reject management keys if passed on inference endpoint
+    const mgmtKey = process.env.SENTINEL_MANAGEMENT_KEY;
+    if (mgmtKey && mgmtKey.trim() && cleanKey === mgmtKey.trim()) {
+      return { valid: false };
+    }
 
     const providedHash = sha256(cleanKey);
 
-    // Check environment key if explicitly configured
+    // Check environment inference key if explicitly configured (gets wildcard access)
     const envKey = process.env.SENTINEL_GATEWAY_API_KEY;
     if (envKey && envKey.trim()) {
       const envHash = sha256(envKey.trim());
       if (providedHash === envHash) {
-        return true;
+        return {
+          valid: true,
+          isMasterKey: true,
+          key: {
+            id: 'key-gateway-env',
+            name: 'Gateway Master Key',
+            keyPrefix: 'sentinel_sk_live_',
+            keyHash: providedHash,
+            allowedModels: ['*'],
+            createdAt: new Date(0).toISOString(),
+            status: 'active',
+          },
+        };
       }
     }
 
@@ -472,10 +501,14 @@ export class SentinelStore {
     if (matchingKey) {
       matchingKey.lastUsedAt = new Date().toISOString();
       this.persistApiKeysToDisk();
-      return true;
+      return { valid: true, key: matchingKey, isMasterKey: false };
     }
 
-    return false;
+    return { valid: false };
+  }
+
+  public validateApiKey(providedKey: string): boolean {
+    return this.authenticateInferenceKey(providedKey).valid;
   }
 
   public createApiKey(name: string, allowedModels: string[] = ['*']): ClientApiKey {

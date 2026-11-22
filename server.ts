@@ -4,6 +4,7 @@ dotenv.config();
 import express, { Request, Response, NextFunction } from 'express';
 import http from 'http';
 import path from 'path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 
@@ -18,7 +19,7 @@ import { providerRegistry } from './gateway/providers/registry.ts';
 import { VERIFIED_THREAT_KNOWLEDGE } from './gateway/rag/knowledgeBase.ts';
 import { ragThreatClient } from './gateway/rag/ragClient.ts';
 import { ruleEngine } from './gateway/rules/engine.ts';
-import { sentinelStore } from './gateway/storage/store.ts';
+import { sentinelStore, ClientApiKey } from './gateway/storage/store.ts';
 import { dbManager } from './gateway/storage/db.ts';
 import { credentialsStore } from './gateway/storage/credentialsStore.ts';
 import {
@@ -28,7 +29,10 @@ import {
   fileUploadLimiter,
   createRateLimitMiddleware,
   gatewayRateLimiter,
+  SlidingWindowRateLimiter,
 } from './gateway/core/rateLimiter.ts';
+
+const threatQueryLimiter = new SlidingWindowRateLimiter(60 * 1000, 30);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -36,9 +40,13 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = 3000;
 
-// Enable larger body parsing for document and image uploads
-app.use(express.json({ limit: '25mb' }));
-app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+// Route-specific parser for /api/scans mounted FIRST (8MB limit for document/image base64)
+app.use('/api/scans', express.json({ limit: '8mb' }));
+app.use('/api/scans', express.urlencoded({ extended: true, limit: '8mb' }));
+
+// Strict Global JSON parser for all other endpoints (2MB limit)
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
 // CORS & Security Headers
 app.use((req, res, next) => {
@@ -92,7 +100,8 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
 
   // 1. Authenticate Client API Key
   const authHeader = req.headers.authorization || '';
-  if (!sentinelStore.validateApiKey(authHeader)) {
+  const authResult = sentinelStore.authenticateInferenceKey(authHeader);
+  if (!authResult.valid || !authResult.key) {
     // Track failed auth attempts per client IP
     const authCheck = authAttemptsLimiter.check(clientIp);
     if (!authCheck.allowed) {
@@ -116,6 +125,8 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
     });
     return;
   }
+
+  const clientKey = authResult.key;
 
   // 2. Gateway Rate Limiting Enforcement (Configured to 60 requests/minute)
   const clientIdentifier = authHeader.replace(/^Bearer\s+/i, '').trim().slice(0, 16) || clientIp;
@@ -152,7 +163,59 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
 
   const payload = parseResult.data;
 
-  // 3. Extract text content across all messages for security inspection
+  // 4. Enforce Model Scope Permission (allowedModels) BEFORE input scanning & upstream invocation
+  const requestedModel = payload.model;
+  const allowedList = clientKey.allowedModels || [];
+  const isWildcard = allowedList.includes('*');
+  const isExplicitMatch = allowedList.includes(requestedModel);
+
+  if (!isWildcard && !isExplicitMatch) {
+    const totalLatency = Date.now() - reqStart;
+
+    sentinelStore.recordAuditLog({
+      id: `aud-${requestId}`,
+      requestId,
+      timestamp: new Date().toISOString(),
+      modelAlias: requestedModel,
+      httpMethod: 'POST',
+      path: '/v1/chat/completions',
+      statusCode: 403,
+      securityVerdict: 'BLOCK',
+      totalLatencyMs: totalLatency,
+      gatewayLatencyMs: totalLatency,
+      upstreamLatencyMs: 0,
+    });
+
+    sentinelStore.recordGatewayRequest({
+      requestId,
+      model: requestedModel,
+      requestStatus: 'blocked',
+      latencyMs: totalLatency,
+      gatewayLatencyMs: totalLatency,
+      upstreamLatencyMs: 0,
+      ragUsage: false,
+      ragBackend: 'none',
+      ragMatchesCount: 0,
+      ragHighestSimilarity: 0,
+      finalDecision: 'BLOCK',
+      statusCode: 403,
+    });
+
+    res.setHeader('X-SentinelLM-Verdict', 'BLOCK');
+    res.setHeader('X-SentinelLM-Reason', 'MODEL_SCOPE_UNAUTHORIZED');
+    res.status(403).json({
+      error: {
+        message: `Model access forbidden: Key '${clientKey.name}' is not authorized to invoke model identifier '${requestedModel}'. Permitted models: [${allowedList.join(', ')}].`,
+        type: 'permission_denied_error',
+        code: 'model_not_allowed',
+        requestedModel,
+        allowedModels: allowedList,
+      },
+    });
+    return;
+  }
+
+  // 5. Extract text content across all messages for security inspection
   const combinedPrompt = payload.messages
     .map((m) => {
       const text = typeof m.content === 'string' 
@@ -164,7 +227,7 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
     })
     .join('\n');
 
-  // 4. Run Automatic Security Pipeline
+  // 6. Run Automatic Security Pipeline
   const ruleResult = ruleEngine.evaluate(combinedPrompt);
   const [aiResult, ragResult] = await Promise.all([
     nemotronClassifier.classify(combinedPrompt, 'prompt'),
@@ -189,7 +252,7 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
 
   const gatewayLatency = Date.now() - reqStart;
 
-  // 5. Enforce Policy Decision
+  // 7. Enforce Policy Decision
   if (decision.recommendedAction === 'BLOCK') {
     sentinelStore.recordAuditLog({
       id: `aud-${requestId}`,
@@ -238,7 +301,7 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
     return;
   }
 
-  // 6. Set SentinelLM Security Verdict Headers
+  // 8. Set SentinelLM Security Verdict Headers
   res.setHeader('X-SentinelLM-Risk-Score', decision.riskScore.toString());
   res.setHeader('X-SentinelLM-Verdict', decision.recommendedAction);
   res.setHeader('X-SentinelLM-Security-Mode', decision.securityMode || 'degraded_fallback');
@@ -247,7 +310,7 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
   res.setHeader('X-SentinelLM-RAG-Matches', ragResult.relevantMatchesCount.toString());
   res.setHeader('X-SentinelLM-RAG-Highest-Similarity', ragResult.highestSimilarity.toFixed(4));
 
-  // 7. Context Construction (Bounded security guidance augmentation when verified matches exist)
+  // 9. Context Construction (Bounded security guidance augmentation when verified matches exist)
   let generationMessages = payload.messages;
   if (ragResult.status === 'success' && ragResult.relevantMatchesCount > 0) {
     const guidanceMatches = ragResult.topMatches.filter((m) => m.label === 'guidance' || m.label === 'benign');
@@ -265,7 +328,7 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
     }
   }
 
-  // 8. Forward Allowed Request to Resolved Upstream Provider
+  // 10. Forward Allowed Request to Resolved Upstream Provider
   try {
     const { adapter, targetModel } = providerRegistry.resolve(payload.model);
     const upstreamStart = Date.now();
@@ -434,60 +497,82 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
 // 2. DASHBOARD & MANAGEMENT APIS (/api)
 // ==========================================
 
-// Authentication middleware for management mutation endpoints
+// Authentication middleware for management endpoints
 function requireManagementAuth(req: Request, res: Response, next: NextFunction) {
-  const remoteIp = (req.socket.remoteAddress || req.ip || '').toString();
-  const isLoopback = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp.includes('127.0.0.1');
-  const referer = (req.headers['referer'] || req.headers['origin'] || '').toString();
-  const isLocalUi = isLoopback && (referer.includes('localhost:3000') || referer.includes('127.0.0.1:3000'));
+  const remoteIp = (req.socket.remoteAddress || req.ip || 'anonymous').toString();
+  const rateCheck = managementLimiter.check(remoteIp);
+  res.setHeader('X-RateLimit-Limit', managementLimiter.getMaxRequests().toString());
+  res.setHeader('X-RateLimit-Remaining', rateCheck.remaining.toString());
+  res.setHeader('X-RateLimit-Reset', Math.ceil(rateCheck.resetMs / 1000).toString());
 
-  // Rate limiting check for non-loopback management requests
-  if (!isLocalUi) {
-    const rateCheck = managementLimiter.check(remoteIp);
-    res.setHeader('X-RateLimit-Limit', managementLimiter.getMaxRequests().toString());
-    res.setHeader('X-RateLimit-Remaining', rateCheck.remaining.toString());
-    res.setHeader('X-RateLimit-Reset', Math.ceil(rateCheck.resetMs / 1000).toString());
-    if (!rateCheck.allowed) {
-      res.setHeader('Retry-After', Math.ceil(rateCheck.resetMs / 1000).toString());
-      res.status(429).json({
-        error: {
-          message: 'Management endpoint rate limit exceeded. Maximum 30 requests per minute allowed.',
-          type: 'rate_limit_error',
-          code: 'rate_limit_exceeded',
-          retryAfterSeconds: Math.ceil(rateCheck.resetMs / 1000),
-        },
-      });
-      return;
-    }
+  if (!rateCheck.allowed) {
+    res.setHeader('Retry-After', Math.ceil(rateCheck.resetMs / 1000).toString());
+    res.status(429).json({
+      error: {
+        message: 'Management endpoint rate limit exceeded. Maximum 30 requests per minute allowed.',
+        type: 'rate_limit_error',
+        code: 'rate_limit_exceeded',
+        retryAfterSeconds: Math.ceil(rateCheck.resetMs / 1000),
+      },
+    });
+    return;
   }
 
+  // NOTE: Referer and Origin headers are intentionally ignored and NEVER grant access.
   const authHeader = req.headers['authorization'] || req.headers['x-admin-key'] || req.headers['x-sentinel-key'];
   const token = typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
 
-  // 1. Direct environment management or gateway key match
-  const envKey = process.env.SENTINEL_MANAGEMENT_KEY || process.env.SENTINEL_GATEWAY_API_KEY;
-  if (envKey && token === envKey) {
-    return next();
+  if (!token) {
+    res.status(401).json({
+      error: {
+        message: 'Administrative authentication required. Provide a valid Bearer token in Authorization header.',
+        type: 'authentication_error',
+        code: 'unauthorized',
+      },
+    });
+    return;
   }
 
-  // 2. Validate token against registered keys in store
-  if (token && sentinelStore.validateApiKey(token)) {
-    return next();
+  const expectedKey = credentialsStore.getManagementKey();
+  if (!expectedKey) {
+    res.status(500).json({
+      error: {
+        message: 'Management key not configured on server.',
+        type: 'server_configuration_error',
+        code: 'management_key_missing',
+      },
+    });
+    return;
   }
 
-  // 3. Loopback dashboard request fallback (if no explicit management key configured)
-  if (isLocalUi && !process.env.SENTINEL_MANAGEMENT_KEY) {
-    return next();
+  // Constant-time comparison
+  const tokenBuf = Buffer.from(token);
+  const expectedBuf = Buffer.from(expectedKey);
+  const isValid = tokenBuf.length === expectedBuf.length && crypto.timingSafeEqual(tokenBuf, expectedBuf);
+
+  if (!isValid) {
+    res.status(401).json({
+      error: {
+        message: 'Management endpoint unauthorized. Ordinary client or inference keys cannot access administrative controls.',
+        type: 'authentication_error',
+        code: 'unauthorized',
+      },
+    });
+    return;
   }
 
-  res.status(401).json({
-    error: {
-      message: 'Management endpoint unauthorized. Provide a valid Bearer token in Authorization header.',
-      type: 'authentication_error',
-      code: 'unauthorized',
-    },
-  });
+  next();
 }
+
+// Dedicated Administrative Verification Endpoint
+app.get('/api/auth/admin/verify', requireManagementAuth, (req, res) => {
+  res.json({
+    ok: true,
+    status: 'authenticated',
+    scope: 'management',
+    timestamp: new Date().toISOString(),
+  });
+});
 
 // Health Check (Lightweight status check - NEVER invokes paid models during routine polling)
 app.get('/api/health', async (req, res) => {
@@ -564,7 +649,7 @@ app.get('/api/stats', (req, res) => {
 });
 
 // Failed Content Safety Classifier Requests Log
-app.get('/api/classifier-failures', (req, res) => {
+app.get('/api/classifier-failures', requireManagementAuth, (req, res) => {
   res.json({
     total: sentinelStore.getFailedClassifierLogs().length,
     items: sentinelStore.getFailedClassifierLogs(50),
@@ -572,24 +657,24 @@ app.get('/api/classifier-failures', (req, res) => {
 });
 
 // Security Events Feed (Legacy compatibility)
-app.get('/api/events', (req, res) => {
+app.get('/api/events', requireManagementAuth, (req, res) => {
   res.json(sentinelStore.getEvents(40));
 });
 
 // Database Health Status (Table A-E and connection state)
-app.get('/api/db/health', async (req, res) => {
+app.get('/api/db/health', requireManagementAuth, async (req, res) => {
   const status = await dbManager.getStatus();
   res.json(status);
 });
 
 // Database Statistics & Local Fallback State
-app.get('/api/db/stats', async (req, res) => {
+app.get('/api/db/stats', requireManagementAuth, async (req, res) => {
   const stats = await dbManager.getDatabaseStats();
   res.json(stats);
 });
 
 // Paginated Security Events Feed (Table B)
-app.get('/api/security-events', async (req, res) => {
+app.get('/api/security-events', requireManagementAuth, async (req, res) => {
   const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
   const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
   const category = req.query.category as string | undefined;
@@ -601,7 +686,7 @@ app.get('/api/security-events', async (req, res) => {
 });
 
 // Paginated Gateway Request Logs (Table C)
-app.get('/api/gateway-requests', async (req, res) => {
+app.get('/api/gateway-requests', requireManagementAuth, async (req, res) => {
   const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
   const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : 0;
   const model = req.query.model as string | undefined;
@@ -613,7 +698,7 @@ app.get('/api/gateway-requests', async (req, res) => {
 });
 
 // Audit Logs (Table D - with pagination, filtering & backward compatibility)
-app.get('/api/audit-logs', async (req, res) => {
+app.get('/api/audit-logs', requireManagementAuth, async (req, res) => {
   const hasPagination =
     req.query.limit !== undefined ||
     req.query.offset !== undefined ||
@@ -633,7 +718,7 @@ app.get('/api/audit-logs', async (req, res) => {
 });
 
 // System Health History (Table E)
-app.get('/api/system-health/history', async (req, res) => {
+app.get('/api/system-health/history', requireManagementAuth, async (req, res) => {
   const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
   const history = await sentinelStore.getHealthHistory(limit);
   res.json({
@@ -652,11 +737,23 @@ app.post(
   '/api/scans',
   createRateLimitMiddleware(fileUploadLimiter, {
     errorMessage: 'Upload and security scan rate limit exceeded. Maximum 15 scans per minute allowed.',
-    exemptLoopback: true,
   }),
   async (req, res) => {
   const reqStart = Date.now();
-  const { type, content, fileName, fileBase64, mimeType, isHighImpact } = req.body;
+  const { type, content, fileName, fileBase64, mimeType, isHighImpact } = req.body || {};
+
+  if (!type || !['prompt', 'pdf', 'image'].includes(type)) {
+    res.status(400).json({ error: 'Valid scan type (prompt, pdf, image) is required.' });
+    return;
+  }
+  if (content && typeof content === 'string' && content.length > 50000) {
+    res.status(400).json({ error: 'Text content exceeds maximum limit of 50,000 characters.' });
+    return;
+  }
+  if (fileBase64 && typeof fileBase64 === 'string' && fileBase64.length > 7000000) {
+    res.status(400).json({ error: 'Base64 file payload exceeds maximum limit of 7,000,000 characters (~5MB binary).' });
+    return;
+  }
 
   if (type === 'pdf') {
     if (!fileBase64) {
@@ -813,12 +910,29 @@ app.get('/api/threat-intel', (req, res) => {
 });
 
 app.post('/api/threat-intel/query', async (req, res) => {
-  const { query, topK, collection, category, label, threshold } = req.body;
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  const rateCheck = threatQueryLimiter.check(clientIp);
+  if (!rateCheck.allowed) {
+    res.status(429).json({
+      error: 'Threat intelligence query rate limit exceeded. Maximum 30 queries per minute.',
+      retryAfterSeconds: Math.ceil(rateCheck.resetMs / 1000),
+    });
+    return;
+  }
+
+  const { query, topK, collection, category, label, threshold } = req.body || {};
   if (!query || typeof query !== 'string') {
     res.status(400).json({ error: 'query string is required.' });
     return;
   }
-  const result = await ragThreatClient.retrieve(query, topK || 3, {
+  if (query.length > 2000) {
+    res.status(400).json({ error: 'query string exceeds maximum limit of 2,000 characters.' });
+    return;
+  }
+
+  const clampedTopK = Math.max(1, Math.min(typeof topK === 'number' ? topK : 3, 20));
+
+  const result = await ragThreatClient.retrieve(query, clampedTopK, {
     collection,
     category,
     label,
@@ -838,7 +952,7 @@ app.post('/api/threat-intel/threshold', requireManagementAuth, (req, res) => {
 });
 
 // Provider Management & Model Aliases
-app.get('/api/providers', async (req, res) => {
+app.get('/api/providers', requireManagementAuth, async (req, res) => {
   const health = providerRegistry.getLightweightHealth();
   const aliases = providerRegistry.getAliases();
   res.json({ providers: health, aliases });
@@ -922,7 +1036,7 @@ app.post('/api/benchmarks/rag-eval', requireManagementAuth, async (req, res) => 
 });
 
 // Policy Config
-app.get('/api/policy', (req, res) => {
+app.get('/api/policy', requireManagementAuth, (req, res) => {
   res.json(decisionEngine.getPolicy());
 });
 
@@ -932,7 +1046,7 @@ app.post('/api/policy', requireManagementAuth, (req, res) => {
 });
 
 // API Keys
-app.get('/api/keys', (req, res) => {
+app.get('/api/keys', requireManagementAuth, (req, res) => {
   res.json(sentinelStore.getApiKeys());
 });
 
@@ -965,7 +1079,7 @@ app.delete('/api/keys/:id', requireManagementAuth, (req, res) => {
 // ==========================================
 
 // GET /api/config/nvidia: Return sanitized configuration status (NEVER returns raw secrets)
-app.get('/api/config/nvidia', (req, res) => {
+app.get('/api/config/nvidia', requireManagementAuth, (req, res) => {
   res.json(credentialsStore.getNvidiaStatus());
 });
 
