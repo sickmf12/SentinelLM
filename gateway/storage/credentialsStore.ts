@@ -7,6 +7,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const CREDENTIALS_FILE_PATH = path.resolve(__dirname, '../../database/provider_credentials.json');
 const MASTER_KEY_FILE_PATH = path.resolve(__dirname, '../../database/.master_key');
+const MANAGEMENT_KEY_FILE_PATH = path.resolve(__dirname, '../../database/.management_key');
 
 export class MasterKeyRecoveryError extends Error {
   constructor(message: string) {
@@ -550,6 +551,48 @@ export class CredentialsStore {
       message: 'Master encryption key successfully rotated and credentials re-encrypted.',
     };
   }
+
+  public getManagementKey(): string {
+    return getManagementKey();
+  }
+}
+
+/**
+ * Resolves the dedicated management key:
+ * 1. Explicit SENTINEL_MANAGEMENT_KEY from environment
+ * 2. Persistent local key file (database/.management_key) with 0o600 permissions
+ * 3. Bootstraps fresh 256-bit management key if neither exists.
+ * Does NOT fallback to SENTINEL_GATEWAY_API_KEY.
+ */
+export function getManagementKey(): string {
+  if (process.env.SENTINEL_MANAGEMENT_KEY && process.env.SENTINEL_MANAGEMENT_KEY.trim()) {
+    return process.env.SENTINEL_MANAGEMENT_KEY.trim();
+  }
+
+  try {
+    if (fs.existsSync(MANAGEMENT_KEY_FILE_PATH)) {
+      const existing = fs.readFileSync(MANAGEMENT_KEY_FILE_PATH, 'utf-8').trim();
+      if (existing) {
+        return existing;
+      }
+    }
+  } catch (err) {
+    console.error('[CredentialsStore] Error reading management key file:', err);
+  }
+
+  const dir = path.dirname(MANAGEMENT_KEY_FILE_PATH);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const generatedKey = `sentinel_mgmt_${crypto.randomBytes(24).toString('hex')}`;
+  try {
+    fs.writeFileSync(MANAGEMENT_KEY_FILE_PATH, generatedKey, { encoding: 'utf-8', mode: 0o600 });
+  } catch (err) {
+    console.warn('[CredentialsStore] Notice: Could not persist management key to disk:', err);
+  }
+
+  return generatedKey;
 }
 
 export const credentialsStore = new CredentialsStore();

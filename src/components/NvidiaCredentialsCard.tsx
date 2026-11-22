@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { adminFetch } from '../services/adminAuth.ts';
 import {
   KeyRound,
   ShieldCheck,
@@ -106,7 +107,7 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
   const fetchStatus = async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/config/nvidia');
+      const res = await adminFetch('/api/config/nvidia');
       if (res.ok) {
         const data: NvidiaCredentialStatus = await res.json();
         setStatusData(data);
@@ -134,7 +135,7 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
     setSuccessMsg(null);
 
     try {
-      const res = await fetch('/api/config/nvidia', {
+      const res = await adminFetch('/api/config/nvidia', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -176,7 +177,7 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
     setSuccessMsg(null);
 
     try {
-      const res = await fetch(`/api/config/nvidia?modelTarget=${target}`, { method: 'DELETE' });
+      const res = await adminFetch(`/api/config/nvidia?modelTarget=${target}`, { method: 'DELETE' });
       const data = await res.json();
       if (res.ok) {
         setSuccessMsg(`NVIDIA API Key for ${target} removed successfully.`);
@@ -198,7 +199,7 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
     setTestingAll(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/config/nvidia/test', {
+      const res = await adminFetch('/api/config/nvidia/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ modelTarget: 'all' }),
@@ -221,7 +222,7 @@ export const NvidiaCredentialsCard: React.FC<{ onStatusChange?: () => void }> = 
     setTestingModelKey(target);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/config/nvidia/test', {
+      const res = await adminFetch('/api/config/nvidia/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ modelTarget: target }),

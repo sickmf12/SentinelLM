@@ -13,6 +13,7 @@ import {
   Server,
   AlertTriangle,
 } from 'lucide-react';
+import { adminFetch } from '../../services/adminAuth.ts';
 
 interface ThreatItem {
   id: string;
@@ -79,7 +80,7 @@ export const ThreatIntelView: React.FC = () => {
   const handleUpdateThreshold = async (newVal: number) => {
     setUpdatingThreshold(true);
     try {
-      const res = await fetch('/api/threat-intel/threshold', {
+      const res = await adminFetch('/api/threat-intel/threshold', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ threshold: newVal }),

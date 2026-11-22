@@ -18,6 +18,8 @@ chroma_db_data/
 database/api_keys_store.json
 database/provider_credentials.json
 database/.master_key
+database/.management_key
+.backup_remediation_*/
 *.key
 *.tmp*
 database/*.tmp*

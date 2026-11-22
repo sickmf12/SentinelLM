@@ -16,6 +16,7 @@ import {
   PlayCircle,
 } from 'lucide-react';
 import { NvidiaCredentialsCard } from '../NvidiaCredentialsCard.tsx';
+import { adminFetch } from '../../services/adminAuth.ts';
 
 interface ProviderHealth {
   provider: string;
@@ -83,7 +84,7 @@ export const ProvidersView: React.FC = () => {
     setLoading(true);
     try {
       const [provRes, healthRes] = await Promise.all([
-        fetch('/api/providers'),
+        adminFetch('/api/providers'),
         fetch('/api/health'),
       ]);
       const data = await provRes.json();
@@ -106,7 +107,7 @@ export const ProvidersView: React.FC = () => {
   const handleTestService = async (serviceId: string, model?: string) => {
     setTestingId(model ? `${serviceId}_${model}` : serviceId);
     try {
-      const res = await fetch('/api/providers/test', {
+      const res = await adminFetch('/api/providers/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ providerId: serviceId, model }),
@@ -150,7 +151,7 @@ export const ProvidersView: React.FC = () => {
     if (!newAlias.alias || !newAlias.targetModel) return;
 
     try {
-      const res = await fetch('/api/model-aliases', {
+      const res = await adminFetch('/api/model-aliases', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newAlias),

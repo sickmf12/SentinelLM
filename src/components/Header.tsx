@@ -1,5 +1,7 @@
-import React from 'react';
-import { Shield, Activity, Cpu, Database, CheckCircle2, AlertTriangle, ExternalLink } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Shield, Activity, Cpu, Database, CheckCircle2, AlertTriangle, ExternalLink, Lock, Unlock } from 'lucide-react';
+import { isManagementAuthenticated, clearManagementToken } from '../services/adminAuth.ts';
+import { AdminAuthModal } from './AdminAuthModal.tsx';
 
 interface HeaderProps {
   health: {
@@ -15,6 +17,20 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({ health, onOpenPlayground }) => {
+  const [isAdminAuth, setIsAdminAuth] = useState(isManagementAuthenticated());
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+
+  useEffect(() => {
+    const onAuth = () => setIsAdminAuth(true);
+    const onUnauth = () => setIsAdminAuth(false);
+    window.addEventListener('sentinel-admin-authorized', onAuth);
+    window.addEventListener('sentinel-admin-unauthorized', onUnauth);
+    return () => {
+      window.removeEventListener('sentinel-admin-authorized', onAuth);
+      window.removeEventListener('sentinel-admin-unauthorized', onUnauth);
+    };
+  }, []);
+
   const isNvidiaOnline = health?.nvidia?.status === 'online';
   const isRagOnline = health?.ragService?.status === 'online' && health?.chromaDb?.status === 'online';
   const isFallback = health?.fallbackPolicy?.isActive ?? true;
@@ -75,6 +91,26 @@ export const Header: React.FC<HeaderProps> = ({ health, onOpenPlayground }) => {
           <span className="text-emerald-300 font-medium font-mono">PORT 3000 INGRESS</span>
         </div>
 
+        {/* Admin Session Lock / Unlock Button */}
+        <button
+          onClick={() => {
+            if (isAdminAuth) {
+              clearManagementToken();
+            } else {
+              setIsAuthModalOpen(true);
+            }
+          }}
+          title={isAdminAuth ? 'Admin session active (Click to lock)' : 'Admin authentication required (Click to login)'}
+          className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-md border text-xs font-semibold transition ${
+            isAdminAuth
+              ? 'bg-emerald-950/60 border-emerald-700/80 text-emerald-300 hover:bg-emerald-900/60'
+              : 'bg-gray-800/80 border-gray-700 text-gray-300 hover:bg-gray-700/80 hover:text-white'
+          }`}
+        >
+          {isAdminAuth ? <Unlock className="w-3.5 h-3.5 text-emerald-400" /> : <Lock className="w-3.5 h-3.5 text-amber-400" />}
+          <span>{isAdminAuth ? 'Admin Active' : 'Admin Locked'}</span>
+        </button>
+
         {/* Test in Gateway Button */}
         <button
           onClick={onOpenPlayground}
@@ -84,6 +120,11 @@ export const Header: React.FC<HeaderProps> = ({ health, onOpenPlayground }) => {
           <span>Live Gateway</span>
         </button>
       </div>
+
+      <AdminAuthModal
+        isOpen={isAuthModalOpen}
+        onClose={() => setIsAuthModalOpen(false)}
+      />
     </header>
   );
 };

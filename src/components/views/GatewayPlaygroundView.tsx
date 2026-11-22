@@ -12,6 +12,7 @@ import {
   Check,
   Key,
 } from 'lucide-react';
+import { adminFetch } from '../../services/adminAuth.ts';
 
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -38,8 +39,8 @@ export const GatewayPlaygroundView: React.FC = () => {
   const [copied, setCopied] = useState<boolean>(false);
 
   useEffect(() => {
-    fetch('/api/keys')
-      .then((r) => r.json())
+    adminFetch('/api/keys')
+      .then((r) => r.ok ? r.json() : [])
       .then((keys) => {
         if (Array.isArray(keys) && keys.length > 0) {
           const activeKey = keys.find((k) => k.status === 'active');

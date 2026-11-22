@@ -11,6 +11,7 @@ import {
   Database,
   Radio,
 } from 'lucide-react';
+import { adminFetch } from '../../services/adminAuth.ts';
 
 type AuditViewTab = 'audit' | 'gateway_requests' | 'health_history';
 
@@ -71,9 +72,9 @@ export const AuditLogsView: React.FC = () => {
     setLoading(true);
     try {
       const [auditRes, gwRes, hhRes] = await Promise.all([
-        fetch('/api/audit-logs?limit=50'),
-        fetch('/api/gateway-requests?limit=50'),
-        fetch('/api/system-health/history?limit=50'),
+        adminFetch('/api/audit-logs?limit=50'),
+        adminFetch('/api/gateway-requests?limit=50'),
+        adminFetch('/api/system-health/history?limit=50'),
       ]);
 
       if (auditRes.ok) {
