@@ -105,34 +105,79 @@ export class DocumentProcessor {
       }
     } else {
       // Fallback to Node.js pdf-parse + PDF content stream inspection
-      let parsedData: { text: string; numpages: number } | null = null;
+      let parsedPages: Array<{ pageNumber: number; text: string }> = [];
+      let detectedTotal = 0;
+
       try {
-        parsedData = await pdfParse(buffer, { max: MAX_PAGES });
+        if (pdfParse && typeof pdfParse.PDFParse === 'function') {
+          // Modern pdf-parse v2+
+          const parser = new pdfParse.PDFParse({ data: buffer });
+          try {
+            const res = await parser.getText();
+            if (res) {
+              detectedTotal = typeof res.total === 'number' ? res.total : (Array.isArray(res.pages) ? res.pages.length : 0);
+              if (Array.isArray(res.pages) && res.pages.length > 0) {
+                for (let idx = 0; idx < res.pages.length && idx < MAX_PAGES; idx++) {
+                  const p = res.pages[idx];
+                  parsedPages.push({
+                    pageNumber: typeof p?.num === 'number' ? p.num : idx + 1,
+                    text: typeof p?.text === 'string' ? p.text.trim() : '',
+                  });
+                }
+              } else if (typeof res.text === 'string' && res.text.trim().length > 0) {
+                const splitPages = res.text.split(/\f/).map((t: string) => t.trim());
+                const effectiveCount = Math.min(Math.max(detectedTotal, splitPages.length), MAX_PAGES);
+                for (let idx = 0; idx < effectiveCount; idx++) {
+                  parsedPages.push({
+                    pageNumber: idx + 1,
+                    text: splitPages[idx] ?? '',
+                  });
+                }
+              }
+            }
+          } finally {
+            if (typeof parser.destroy === 'function') {
+              try {
+                await parser.destroy();
+              } catch {
+                // Ignore cleanup error
+              }
+            }
+          }
+        } else if (typeof pdfParse === 'function') {
+          // Legacy pdf-parse v1
+          const parsedData = await pdfParse(buffer, { max: MAX_PAGES });
+          if (parsedData && typeof parsedData.text === 'string' && parsedData.text.trim().length > 0) {
+            detectedTotal = parsedData.numpages || 1;
+            const splitPages = parsedData.text.split(/\f/).map((t: string) => t.trim());
+            const effectiveCount = Math.min(Math.max(detectedTotal, splitPages.length), MAX_PAGES);
+            for (let idx = 0; idx < effectiveCount; idx++) {
+              parsedPages.push({
+                pageNumber: idx + 1,
+                text: splitPages[idx] ?? '',
+              });
+            }
+          }
+        }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        extractionNotes.push(`pdf-parse fallback triggered (${msg})`);
+        extractionNotes.push(`pdf-parse error (${msg})`);
       }
 
-      if (parsedData && typeof parsedData.text === 'string' && parsedData.text.trim().length > 0) {
-        totalPagesDetected = parsedData.numpages || 1;
-        const splitPages = parsedData.text
-          .split(/\f/)
-          .map((t: string) => t.trim());
-
-        const effectiveCount = Math.min(Math.max(totalPagesDetected, splitPages.length), MAX_PAGES);
-        for (let idx = 0; idx < effectiveCount; idx++) {
-          const pText = splitPages[idx] ?? '';
-          if (pText.length > 0) {
+      if (parsedPages.length > 0) {
+        totalPagesDetected = Math.max(detectedTotal, parsedPages.length);
+        for (const p of parsedPages) {
+          if (p.text.length > 0) {
             rawPageRecords.push({
-              pageNumber: idx + 1,
-              text: pText,
+              pageNumber: p.pageNumber,
+              text: p.text,
               status: 'extracted',
               ocrApplied: false,
               renderedPixmapPreview: false,
             });
           } else {
             rawPageRecords.push({
-              pageNumber: idx + 1,
+              pageNumber: p.pageNumber,
               text: '',
               status: 'ocr_unavailable_scanned_page',
               ocrApplied: false,
@@ -341,7 +386,8 @@ export class DocumentProcessor {
     const tmpFile = path.join(os.tmpdir(), `sentinel-scan-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.pdf`);
     try {
       fs.writeFileSync(tmpFile, buffer);
-      const { stdout } = await execFileAsync('python3', [helperPath, tmpFile], { timeout: 6000 });
+      const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
+      const { stdout } = await execFileAsync(pythonCmd, [helperPath, tmpFile], { timeout: 6000 });
       const parsed = JSON.parse(stdout);
       if (parsed && parsed.status === 'ok') {
         return parsed;
@@ -359,8 +405,9 @@ export class DocumentProcessor {
   }
 
   /**
-   * Extracts literal text operators (...) from raw PDF streams and counts /Type /Page objects
-   * so synthetic or partially damaged PDFs are still inspected page-by-page with accurate failure tracking.
+   * Extracts literal text operators (...) from uncompressed raw PDF streams and counts /Type /Page objects
+   * so synthetic or uncompressed minimal PDFs are still inspected page-by-page with accurate failure tracking.
+   * Never interprets compressed FlateDecode streams or binary noise as readable text.
    */
   private extractPdfStreamsFallback(buffer: Buffer): {
     totalPages: number;
@@ -376,26 +423,35 @@ export class DocumentProcessor {
     const pageMatches = rawStr.match(/\/Type\s*\/Page\b(?!s)/g);
     const totalPages = pageMatches ? pageMatches.length : 1;
 
-    // Extract text blocks between BT and ET or parenthesized literals
-    const btEtBlocks = rawStr.match(/BT[\s\S]*?ET/g) || [];
+    // Check if the document relies on compressed FlateDecode streams
+    const hasFlateDecode = /\/Filter\s*(\/FlateDecode|\[[\s\S]*?\/FlateDecode)/i.test(rawStr);
+
     const extractedStrings: string[] = [];
 
-    if (btEtBlocks.length > 0) {
-      for (const block of btEtBlocks) {
-        const literals = block.match(/\(([^()\\]|\\.)*\)/g) || [];
-        const text = literals
-          .map((lit) => lit.slice(1, -1).replace(/\\([()\\nrt])/g, '$1'))
-          .join(' ')
-          .trim();
-        extractedStrings.push(text);
+    // If streams are FlateDecode compressed, raw regex will match binary zlib chunks.
+    // In that case, we cannot safely extract plain text without decompression.
+    if (!hasFlateDecode) {
+      const btEtBlocks = rawStr.match(/BT[\s\S]*?ET/g) || [];
+      if (btEtBlocks.length > 0) {
+        for (const block of btEtBlocks) {
+          const literals = block.match(/\(([^()\\]|\\.)*\)/g) || [];
+          const text = literals
+            .map((lit) => lit.slice(1, -1).replace(/\\([()\\nrt])/g, '$1'))
+            .join(' ')
+            .trim();
+          if (this.isCleanText(text)) {
+            extractedStrings.push(text);
+          }
+        }
+      } else {
+        const literals = rawStr.match(/\(([^()\\]|\\.){4,}\)/g) || [];
+        for (const lit of literals) {
+          const text = lit.slice(1, -1).replace(/\\([()\\nrt])/g, '$1').trim();
+          if (this.isCleanText(text)) {
+            extractedStrings.push(text);
+          }
+        }
       }
-    } else {
-      const literals = rawStr.match(/\(([^()\\]|\\.){4,}\)/g) || [];
-      const text = literals
-        .map((lit) => lit.slice(1, -1))
-        .join(' ')
-        .trim();
-      if (text) extractedStrings.push(text);
     }
 
     const pages: Array<{
@@ -428,6 +484,23 @@ export class DocumentProcessor {
     }
 
     return { totalPages, pages };
+  }
+
+  private isCleanText(str: string): boolean {
+    if (!str || str.length === 0) return false;
+    // Reject strings with non-printable control characters (except common whitespace \r, \n, \t)
+    if (/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(str)) {
+      return false;
+    }
+    // Check ratio of printable ASCII / UTF-8 chars
+    let printableCount = 0;
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      if ((code >= 32 && code <= 126) || code === 9 || code === 10 || code === 13 || code > 127) {
+        printableCount++;
+      }
+    }
+    return printableCount / str.length >= 0.85;
   }
 }
 
