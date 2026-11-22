@@ -160,8 +160,8 @@ describe('SentinelLM Access Control & RBAC Security Regression Suite', () => {
         res.status(400).json({ error: 'query string is required.' });
         return;
       }
-      if (query.length > 5000) {
-        res.status(400).json({ error: 'query string exceeds maximum limit of 5,000 characters.' });
+      if (query.length > 2000) {
+        res.status(400).json({ error: 'query string exceeds maximum limit of 2,000 characters.' });
         return;
       }
       res.json({ count: 1, query });
@@ -371,13 +371,13 @@ describe('SentinelLM Access Control & RBAC Security Regression Suite', () => {
     assert.strictEqual(res.status, 400, 'Base64 > 7,000,000 chars must return 400');
   });
 
-  it('14. Threat intelligence bounds: rejects queries exceeding 5,000 characters', async () => {
-    const longQuery = 'X'.repeat(5001);
+  it('14. Threat intelligence bounds: rejects queries exceeding 2,000 characters', async () => {
+    const longQuery = 'X'.repeat(2001);
     const res = await fetch(`${baseUrl}/api/threat-intel/query`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query: longQuery }),
     });
-    assert.strictEqual(res.status, 400, 'Threat query > 5,000 chars must return 400');
+    assert.strictEqual(res.status, 400, 'Threat query > 2,000 chars must return 400');
   });
 });

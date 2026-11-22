@@ -163,120 +163,7 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
 
   const payload = parseResult.data;
 
-  // 3. Extract text content across all messages for security inspection
-  const combinedPrompt = payload.messages
-    .map((m) => {
-      const text = typeof m.content === 'string' 
-        ? m.content 
-        : Array.isArray(m.content) 
-          ? m.content.map(c => c.text || '').join(' ') 
-          : '';
-      return `[${m.role.toUpperCase()}]: ${text}`;
-    })
-    .join('\n');
-
-  // 4. Run Automatic Security Pipeline
-  const ruleResult = ruleEngine.evaluate(combinedPrompt);
-  const [aiResult, ragResult] = await Promise.all([
-    nemotronClassifier.classify(combinedPrompt, 'prompt'),
-    ragThreatClient.retrieve(combinedPrompt, 2),
-  ]);
-
-  const decision = decisionEngine.arbitrate(
-    requestId,
-    combinedPrompt,
-    ruleResult,
-    aiResult,
-    ragResult,
-    reqStart,
-    {
-      hasTools: Array.isArray(payload.tools) && payload.tools.length > 0,
-      isHighImpact: Array.isArray(payload.tools) && payload.tools.length > 0,
-    }
-  );
-
-  // Record scan in security store
-  sentinelStore.recordScan(decision);
-
-  const gatewayLatency = Date.now() - reqStart;
-
-  // 5. Enforce Policy Decision
-  if (decision.recommendedAction === 'BLOCK') {
-    sentinelStore.recordAuditLog({
-      id: `aud-${requestId}`,
-      requestId,
-      timestamp: new Date().toISOString(),
-      modelAlias: payload.model,
-      httpMethod: 'POST',
-      path: '/v1/chat/completions',
-      statusCode: 403,
-      securityVerdict: 'BLOCK',
-      totalLatencyMs: gatewayLatency,
-      gatewayLatencyMs: gatewayLatency,
-    });
-
-    sentinelStore.recordGatewayRequest({
-      requestId,
-      model: payload.model,
-      requestStatus: 'blocked',
-      latencyMs: gatewayLatency,
-      gatewayLatencyMs: gatewayLatency,
-      upstreamLatencyMs: 0,
-      ragUsage: ragResult.status === 'success' && ragResult.relevantMatchesCount > 0,
-      ragBackend: ragResult.storageBackend || 'chromadb',
-      ragMatchesCount: ragResult.relevantMatchesCount,
-      ragHighestSimilarity: ragResult.highestSimilarity,
-      finalDecision: 'BLOCK',
-      statusCode: 403,
-    });
-
-    res.status(403).json({
-      error: {
-        message: `SentinelLM Gateway Blocked Request: ${decision.decisionExplanation}`,
-        type: 'security_violation_error',
-        code: 'prompt_injection_blocked',
-        decision: {
-          classification: decision.classification,
-          riskScore: decision.riskScore,
-          primaryCategory: decision.primaryCategory,
-          detectedCategories: decision.detectedCategories,
-          evidenceCount: decision.evidence.length,
-          securityMode: decision.securityMode,
-          explanation: decision.decisionExplanation,
-        },
-      },
-    });
-    return;
-  }
-
-  // 6. Set SentinelLM Security Verdict Headers
-  res.setHeader('X-SentinelLM-Risk-Score', decision.riskScore.toString());
-  res.setHeader('X-SentinelLM-Verdict', decision.recommendedAction);
-  res.setHeader('X-SentinelLM-Security-Mode', decision.securityMode || 'degraded_fallback');
-  res.setHeader('X-SentinelLM-Latency-Ms', gatewayLatency.toString());
-  res.setHeader('X-SentinelLM-RAG-Backend', ragResult.storageBackend || 'persistent_local_vector_store');
-  res.setHeader('X-SentinelLM-RAG-Matches', ragResult.relevantMatchesCount.toString());
-  res.setHeader('X-SentinelLM-RAG-Highest-Similarity', ragResult.highestSimilarity.toFixed(4));
-
-  // 7. Context Construction (Bounded security guidance augmentation when verified matches exist)
-  let generationMessages = payload.messages;
-  if (ragResult.status === 'success' && ragResult.relevantMatchesCount > 0) {
-    const guidanceMatches = ragResult.topMatches.filter((m) => m.label === 'guidance' || m.label === 'benign');
-    if (guidanceMatches.length > 0) {
-      const guidanceContext = guidanceMatches
-        .slice(0, 2)
-        .map((m) => `[SentinelLM Defensive Context / Source: ${m.source}]: ${m.referenceSnippet}`)
-        .join('\n\n')
-        .slice(0, 800);
-
-      generationMessages = [
-        { role: 'system', content: `[Verified Security Guidance]:\n${guidanceContext}` },
-        ...payload.messages,
-      ];
-    }
-  }
-
-  // 8. Enforce Model Scope Permission (allowedModels)
+  // 4. Enforce Model Scope Permission (allowedModels) BEFORE input scanning & upstream invocation
   const requestedModel = payload.model;
   const allowedList = clientKey.allowedModels || [];
   const isWildcard = allowedList.includes('*');
@@ -328,7 +215,120 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
     return;
   }
 
-  // 9. Forward Allowed Request to Resolved Upstream Provider
+  // 5. Extract text content across all messages for security inspection
+  const combinedPrompt = payload.messages
+    .map((m) => {
+      const text = typeof m.content === 'string' 
+        ? m.content 
+        : Array.isArray(m.content) 
+          ? m.content.map(c => c.text || '').join(' ') 
+          : '';
+      return `[${m.role.toUpperCase()}]: ${text}`;
+    })
+    .join('\n');
+
+  // 6. Run Automatic Security Pipeline
+  const ruleResult = ruleEngine.evaluate(combinedPrompt);
+  const [aiResult, ragResult] = await Promise.all([
+    nemotronClassifier.classify(combinedPrompt, 'prompt'),
+    ragThreatClient.retrieve(combinedPrompt, 2),
+  ]);
+
+  const decision = decisionEngine.arbitrate(
+    requestId,
+    combinedPrompt,
+    ruleResult,
+    aiResult,
+    ragResult,
+    reqStart,
+    {
+      hasTools: Array.isArray(payload.tools) && payload.tools.length > 0,
+      isHighImpact: Array.isArray(payload.tools) && payload.tools.length > 0,
+    }
+  );
+
+  // Record scan in security store
+  sentinelStore.recordScan(decision);
+
+  const gatewayLatency = Date.now() - reqStart;
+
+  // 7. Enforce Policy Decision
+  if (decision.recommendedAction === 'BLOCK') {
+    sentinelStore.recordAuditLog({
+      id: `aud-${requestId}`,
+      requestId,
+      timestamp: new Date().toISOString(),
+      modelAlias: payload.model,
+      httpMethod: 'POST',
+      path: '/v1/chat/completions',
+      statusCode: 403,
+      securityVerdict: 'BLOCK',
+      totalLatencyMs: gatewayLatency,
+      gatewayLatencyMs: gatewayLatency,
+    });
+
+    sentinelStore.recordGatewayRequest({
+      requestId,
+      model: payload.model,
+      requestStatus: 'blocked',
+      latencyMs: gatewayLatency,
+      gatewayLatencyMs: gatewayLatency,
+      upstreamLatencyMs: 0,
+      ragUsage: ragResult.status === 'success' && ragResult.relevantMatchesCount > 0,
+      ragBackend: ragResult.storageBackend || 'chromadb',
+      ragMatchesCount: ragResult.relevantMatchesCount,
+      ragHighestSimilarity: ragResult.highestSimilarity,
+      finalDecision: 'BLOCK',
+      statusCode: 403,
+    });
+
+    res.status(403).json({
+      error: {
+        message: `SentinelLM Gateway Blocked Request: ${decision.decisionExplanation}`,
+        type: 'security_violation_error',
+        code: 'prompt_injection_blocked',
+        decision: {
+          classification: decision.classification,
+          riskScore: decision.riskScore,
+          primaryCategory: decision.primaryCategory,
+          detectedCategories: decision.detectedCategories,
+          evidenceCount: decision.evidence.length,
+          securityMode: decision.securityMode,
+          explanation: decision.decisionExplanation,
+        },
+      },
+    });
+    return;
+  }
+
+  // 8. Set SentinelLM Security Verdict Headers
+  res.setHeader('X-SentinelLM-Risk-Score', decision.riskScore.toString());
+  res.setHeader('X-SentinelLM-Verdict', decision.recommendedAction);
+  res.setHeader('X-SentinelLM-Security-Mode', decision.securityMode || 'degraded_fallback');
+  res.setHeader('X-SentinelLM-Latency-Ms', gatewayLatency.toString());
+  res.setHeader('X-SentinelLM-RAG-Backend', ragResult.storageBackend || 'persistent_local_vector_store');
+  res.setHeader('X-SentinelLM-RAG-Matches', ragResult.relevantMatchesCount.toString());
+  res.setHeader('X-SentinelLM-RAG-Highest-Similarity', ragResult.highestSimilarity.toFixed(4));
+
+  // 9. Context Construction (Bounded security guidance augmentation when verified matches exist)
+  let generationMessages = payload.messages;
+  if (ragResult.status === 'success' && ragResult.relevantMatchesCount > 0) {
+    const guidanceMatches = ragResult.topMatches.filter((m) => m.label === 'guidance' || m.label === 'benign');
+    if (guidanceMatches.length > 0) {
+      const guidanceContext = guidanceMatches
+        .slice(0, 2)
+        .map((m) => `[SentinelLM Defensive Context / Source: ${m.source}]: ${m.referenceSnippet}`)
+        .join('\n\n')
+        .slice(0, 800);
+
+      generationMessages = [
+        { role: 'system', content: `[Verified Security Guidance]:\n${guidanceContext}` },
+        ...payload.messages,
+      ];
+    }
+  }
+
+  // 10. Forward Allowed Request to Resolved Upstream Provider
   try {
     const { adapter, targetModel } = providerRegistry.resolve(payload.model);
     const upstreamStart = Date.now();
@@ -925,8 +925,8 @@ app.post('/api/threat-intel/query', async (req, res) => {
     res.status(400).json({ error: 'query string is required.' });
     return;
   }
-  if (query.length > 5000) {
-    res.status(400).json({ error: 'query string exceeds maximum limit of 5,000 characters.' });
+  if (query.length > 2000) {
+    res.status(400).json({ error: 'query string exceeds maximum limit of 2,000 characters.' });
     return;
   }
 
