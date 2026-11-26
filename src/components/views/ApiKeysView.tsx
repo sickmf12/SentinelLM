@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { NvidiaCredentialsCard } from '../NvidiaCredentialsCard.tsx';
 import { adminFetch } from '../../services/adminAuth.ts';
+import { setStoredClientApiKey } from '../../services/clientToken.ts';
 
 interface ClientApiKey {
   id: string;
@@ -62,6 +63,7 @@ export const ApiKeysView: React.FC = () => {
         setNewKeyName('');
         if (created.rawKeySecret) {
           setNewlyCreatedSecret({ name: created.name, secret: created.rawKeySecret });
+          setStoredClientApiKey(created.rawKeySecret);
         }
         fetchKeys();
       }

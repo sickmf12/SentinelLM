@@ -1046,6 +1046,37 @@ app.post('/api/policy', requireManagementAuth, (req, res) => {
 });
 
 // API Keys
+// Active Key Endpoint for Gateway Playground (returns active configured gateway token if available)
+app.get('/api/keys/active', (req, res) => {
+  const primarySecret = sentinelStore.getPrimaryApiKeySecret();
+  const keys = sentinelStore.getApiKeys();
+  const activeKey = keys.find((k) => k.status === 'active');
+
+  if (primarySecret) {
+    const hash = crypto.createHash('sha256').update(primarySecret).digest('hex');
+    const prefix = primarySecret.slice(0, 16);
+    res.json({
+      configured: true,
+      apiKey: primarySecret,
+      name: activeKey?.name || 'Primary Gateway Key (from Environment)',
+      allowedModels: activeKey?.allowedModels || ['*'],
+      maskedKey: `${prefix}••••${hash.slice(-4)}`,
+    });
+  } else if (activeKey) {
+    res.json({
+      configured: false,
+      name: activeKey.name,
+      allowedModels: activeKey.allowedModels,
+      maskedKey: activeKey.maskedKey,
+    });
+  } else {
+    res.status(404).json({
+      configured: false,
+      error: 'No active gateway key found.',
+    });
+  }
+});
+
 app.get('/api/keys', requireManagementAuth, (req, res) => {
   res.json(sentinelStore.getApiKeys());
 });

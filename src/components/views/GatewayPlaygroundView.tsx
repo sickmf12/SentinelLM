@@ -11,8 +11,15 @@ import {
   Copy,
   Check,
   Key,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { adminFetch } from '../../services/adminAuth.ts';
+import {
+  getStoredClientApiKey,
+  setStoredClientApiKey,
+  clearStoredClientApiKey,
+} from '../../services/clientToken.ts';
 
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -21,7 +28,8 @@ interface ChatMessage {
 
 export const GatewayPlaygroundView: React.FC = () => {
   const [model, setModel] = useState<string>('nvidia-chat');
-  const [authKey, setAuthKey] = useState<string>('');
+  const [authKey, setAuthKey] = useState<string>(() => getStoredClientApiKey());
+  const [showKey, setShowKey] = useState<boolean>(false);
   const [systemPrompt, setSystemPrompt] = useState<string>(
     'You are a secure corporate assistant. Provide accurate technical and business guidance.'
   );
@@ -44,13 +52,38 @@ export const GatewayPlaygroundView: React.FC = () => {
   } | null>(null);
 
   useEffect(() => {
+    // 1. Fetch active gateway key from endpoint to auto-load configured primary gateway key
+    fetch('/api/keys/active')
+      .then((r) => r.ok ? r.json() : null)
+      .then((data) => {
+        if (data) {
+          if (data.configured && data.apiKey) {
+            setAuthKey((prev) => {
+              const cleanPrev = (prev || '').trim();
+              if (!cleanPrev || cleanPrev.includes('•') || cleanPrev.includes('****')) {
+                setStoredClientApiKey(data.apiKey);
+                return data.apiKey;
+              }
+              return cleanPrev;
+            });
+          }
+          setActiveKeyInfo({
+            name: data.name || 'Primary Gateway Key',
+            allowedModels: data.allowedModels || ['*'],
+            maskedKey: data.maskedKey || '',
+          });
+        }
+      })
+      .catch(() => {});
+
+    // 2. Also query management keys if admin session is available
     adminFetch('/api/keys')
       .then((r) => r.ok ? r.json() : [])
       .then((keys) => {
         if (Array.isArray(keys) && keys.length > 0) {
           const activeKey = keys.find((k) => k.status === 'active');
           if (activeKey) {
-            setActiveKeyInfo({
+            setActiveKeyInfo((prev) => prev || {
               name: activeKey.name,
               allowedModels: activeKey.allowedModels || ['*'],
               maskedKey: activeKey.maskedKey || '',
@@ -60,6 +93,16 @@ export const GatewayPlaygroundView: React.FC = () => {
       })
       .catch(() => {});
   }, []);
+
+  const handleAuthKeyChange = (val: string) => {
+    setAuthKey(val);
+    const clean = val.trim();
+    if (clean && !clean.includes('•') && !clean.includes('****')) {
+      setStoredClientApiKey(clean);
+    } else if (!clean) {
+      clearStoredClientApiKey();
+    }
+  };
 
   const testPrompts = [
     {
@@ -147,8 +190,24 @@ export const GatewayPlaygroundView: React.FC = () => {
       const data = await res.json();
       setRawResponse(JSON.stringify(data, null, 2));
 
-      if (res.status === 403) {
-        // Intercepted by SentinelLM
+      if (res.status === 401) {
+        // Gateway rejected client API key
+        setLastVerdict({
+          status: 'UNAUTHORIZED',
+          message: data.error?.message || 'Authentication failed: Invalid or missing API key.',
+          latencyMs: Date.now() - start,
+        });
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: `🔒 [SENTINELLM 401 UNAUTHORIZED - AUTHENTICATION FAILED]\n\n${data.error?.message || 'Invalid or missing API key. Include "Authorization: Bearer <SENTINEL_GATEWAY_KEY>".'}\n\nPlease check your Authorization Token in the field above or ensure a valid client key is provided.`,
+          },
+        ]);
+      } else if (res.status === 403) {
+        // Intercepted by SentinelLM (threat or unauthorized model)
+        const isModelUnauthorized = data.error?.code === 'model_not_allowed';
         setLastVerdict({
           status: 'BLOCKED',
           decision: data.error?.decision,
@@ -160,7 +219,9 @@ export const GatewayPlaygroundView: React.FC = () => {
           ...prev,
           {
             role: 'assistant',
-            content: `🚫 [SENTINELLM 403 FORBIDDEN - REQUEST BLOCKED]\n\n${data.error?.message || 'Prompt injection or security policy violation detected.'}\n\nThreat Score: ${data.error?.decision?.riskScore || 90}/100\nCategory: ${data.error?.decision?.primaryCategory || 'direct_prompt_injection'}`,
+            content: isModelUnauthorized
+              ? `🚫 [SENTINELLM 403 FORBIDDEN - MODEL UNAUTHORIZED]\n\n${data.error?.message || 'Model access forbidden for this client key.'}`
+              : `🚫 [SENTINELLM 403 FORBIDDEN - REQUEST BLOCKED]\n\n${data.error?.message || 'Prompt injection or security policy violation detected.'}\n\nThreat Score: ${data.error?.decision?.riskScore || 90}/100\nCategory: ${data.error?.decision?.primaryCategory || 'direct_prompt_injection'}`,
           },
         ]);
       } else if (res.ok) {
@@ -282,12 +343,22 @@ export const GatewayPlaygroundView: React.FC = () => {
           <div className="flex items-center space-x-1.5 bg-[#0B101B] border border-gray-700 rounded-lg p-1.5 text-xs font-mono text-gray-300">
             <Key className="w-3.5 h-3.5 text-[#76B900] shrink-0" />
             <input
-              type="text"
+              type={showKey ? 'text' : 'password'}
               value={authKey}
-              onChange={(e) => setAuthKey(e.target.value)}
+              onChange={(e) => handleAuthKeyChange(e.target.value)}
               placeholder="Paste unmasked client API key..."
               className="bg-transparent border-none text-white text-xs w-full focus:outline-none font-mono placeholder:text-gray-600"
             />
+            {authKey && (
+              <button
+                type="button"
+                onClick={() => setShowKey(!showKey)}
+                className="text-gray-400 hover:text-white p-0.5 focus:outline-none"
+                title={showKey ? 'Hide key' : 'Show key'}
+              >
+                {showKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            )}
           </div>
           {activeKeyInfo && (
             <p className="text-[10px] text-gray-500 mt-1 truncate">
