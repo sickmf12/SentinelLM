@@ -1,5 +1,5 @@
 import React from 'react';
-import { ShieldAlert, Clock, ArrowUpRight, AlertTriangle, AlertCircle, ShieldCheck } from 'lucide-react';
+import { ShieldAlert, Clock, ArrowUpRight, ShieldCheck } from 'lucide-react';
 
 export interface EventItem {
   id: string;
@@ -25,42 +25,46 @@ export const RecentIncidentsTable: React.FC<RecentIncidentsTableProps> = ({
         return {
           bg: 'bg-rose-950/80 border-rose-700/80 text-rose-300',
           dot: 'bg-rose-500',
+          label: 'Critical',
         };
       case 'high':
         return {
           bg: 'bg-orange-950/80 border-orange-700/80 text-orange-300',
           dot: 'bg-orange-500',
+          label: 'High',
         };
       case 'medium':
         return {
           bg: 'bg-amber-950/80 border-amber-700/80 text-amber-300',
           dot: 'bg-amber-400',
+          label: 'Medium',
         };
       case 'low':
       default:
         return {
           bg: 'bg-teal-950/80 border-teal-700/80 text-teal-300',
           dot: 'bg-teal-400',
+          label: 'Low',
         };
     }
   };
 
   return (
-    <div className="rounded-xl bg-[#0E1420] border border-[#1E293B] p-5 shadow-lg space-y-4">
+    <div className="rounded-xl bg-[#0E1420] border border-[#1E293B] p-4 sm:p-5 shadow-lg space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-800/80 pb-3">
         <div className="flex items-center space-x-2.5">
           <div className="p-2 rounded-lg bg-[#141C2B] border border-gray-800">
             <ShieldAlert className="w-4 h-4 text-rose-400" />
           </div>
           <div>
-            <h2 className="text-sm font-bold text-white tracking-wide">Recent Security Incidents & Threat Events</h2>
-            <p className="text-xs text-gray-400">Live event stream from PostgreSQL Table B (security_events)</p>
+            <h2 className="text-sm font-bold text-white tracking-wide font-sans">Recent Security Incidents & Threat Events</h2>
+            <p className="text-xs text-gray-400 font-sans">Live security event log streamed from PostgreSQL Table B (security_events)</p>
           </div>
         </div>
 
         <button
           onClick={() => onNavigate('audit-logs')}
-          className="text-xs text-teal-400 hover:text-teal-300 transition flex items-center space-x-1 font-mono self-start sm:self-auto"
+          className="text-xs text-teal-400 hover:text-teal-300 transition flex items-center space-x-1 font-sans font-medium self-start sm:self-auto"
         >
           <span>Full Audit Log &rarr;</span>
           <ArrowUpRight className="w-3.5 h-3.5" />
@@ -70,8 +74,8 @@ export const RecentIncidentsTable: React.FC<RecentIncidentsTableProps> = ({
       {events.length === 0 ? (
         <div className="py-12 flex flex-col items-center justify-center text-center space-y-2">
           <ShieldCheck className="w-8 h-8 text-emerald-500" />
-          <p className="text-xs font-semibold text-gray-300">No Recent Incidents Detected</p>
-          <p className="text-[11px] text-gray-500 font-mono">
+          <p className="text-xs font-semibold text-gray-300 font-sans">No Recent Incidents Detected</p>
+          <p className="text-xs text-gray-500 font-sans">
             Gateway is operating normally. All screened prompts are within safety policy.
           </p>
         </div>
@@ -79,11 +83,11 @@ export const RecentIncidentsTable: React.FC<RecentIncidentsTableProps> = ({
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse">
             <thead>
-              <tr className="border-b border-gray-800/80 text-[11px] font-mono text-gray-400 uppercase tracking-wider">
+              <tr className="border-b border-gray-800/80 text-xs font-semibold text-gray-400 font-sans">
                 <th className="py-2.5 px-3">Timestamp</th>
                 <th className="py-2.5 px-3">Severity</th>
                 <th className="py-2.5 px-3">Threat Category</th>
-                <th className="py-2.5 px-3">Detection Summary / Snippet</th>
+                <th className="py-2.5 px-3">Detection Summary</th>
                 <th className="py-2.5 px-3 text-right">Action</th>
               </tr>
             </thead>
@@ -102,7 +106,7 @@ export const RecentIncidentsTable: React.FC<RecentIncidentsTableProps> = ({
                     onClick={() => onNavigate('audit-logs')}
                     className="hover:bg-[#131B2A]/70 transition-colors cursor-pointer group"
                   >
-                    <td className="py-3 px-3 font-mono text-[11px] text-gray-400 whitespace-nowrap">
+                    <td className="py-3 px-3 font-mono text-xs text-gray-400 whitespace-nowrap">
                       <div className="flex items-center space-x-1.5">
                         <Clock className="w-3 h-3 text-gray-500" />
                         <span>{formattedTime}</span>
@@ -110,22 +114,22 @@ export const RecentIncidentsTable: React.FC<RecentIncidentsTableProps> = ({
                     </td>
 
                     <td className="py-3 px-3 whitespace-nowrap">
-                      <span className={`inline-flex items-center space-x-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase border ${badge.bg}`}>
+                      <span className={`inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border ${badge.bg}`}>
                         <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
-                        <span>{ev.severity}</span>
+                        <span>{badge.label}</span>
                       </span>
                     </td>
 
-                    <td className="py-3 px-3 whitespace-nowrap font-mono text-xs font-semibold text-gray-200 group-hover:text-teal-300 transition-colors">
+                    <td className="py-3 px-3 whitespace-nowrap text-xs font-semibold text-gray-200 group-hover:text-teal-300 transition-colors font-sans">
                       {ev.title}
                     </td>
 
-                    <td className="py-3 px-3 text-gray-300 max-w-md truncate text-xs">
+                    <td className="py-3 px-3 text-gray-300 max-w-md truncate text-xs font-sans">
                       {ev.description}
                     </td>
 
                     <td className="py-3 px-3 text-right whitespace-nowrap">
-                      <span className="text-[11px] font-mono text-gray-400 group-hover:text-teal-300 transition-colors">
+                      <span className="text-xs font-medium text-gray-400 group-hover:text-teal-300 transition-colors font-sans">
                         Inspect &rarr;
                       </span>
                     </td>
