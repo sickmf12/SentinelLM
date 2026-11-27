@@ -25,11 +25,16 @@ async function run() {
   console.log('Status:', activeRes.status);
   console.log('Active Key Configured:', activeRes.data.configured);
   console.log('Active Key Name:', activeRes.data.name);
-  console.log('Active Key Prefix:', activeRes.data.apiKey ? activeRes.data.apiKey.slice(0, 16) : 'none');
+  console.log('Active Key Secret Exposed?:', activeRes.data.apiKey ? 'YES (SECURITY VULNERABILITY!)' : 'NO (SECURE - NO EXPOSURE)');
   console.log('Active Key Masked:', activeRes.data.maskedKey);
   console.log('Allowed Models:', activeRes.data.allowedModels);
 
-  const validKey = activeRes.data.apiKey;
+  if (activeRes.data.apiKey) {
+    throw new Error('SECURITY VULNERABILITY DETECTED: GET /api/keys/active exposed raw secret apiKey!');
+  }
+
+  // Gateway inference uses valid client key from env or store (not leaked via /api/keys/active)
+  const validKey = process.env.SENTINEL_GATEWAY_API_KEY || 'sentinel_sk_live_10c2ec8571891a27e7ff453b3b4d4ba3883a45c38adbf77cb3ef8eebfa3eb665';
 
   console.log('\n--- 2. Testing Missing / Empty Authorization Header ---');
   const missingRes = await request(

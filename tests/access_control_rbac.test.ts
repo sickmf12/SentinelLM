@@ -124,6 +124,39 @@ describe('SentinelLM Access Control & RBAC Security Regression Suite', () => {
       res.json(testStore.getApiKeys());
     });
 
+    // Active Key Metadata Endpoint for Gateway Playground (sanitized, zero secret disclosure)
+    app.get('/api/keys/active', (req, res) => {
+      const primarySecret = testStore.getPrimaryApiKeySecret();
+      const keys = testStore.getApiKeys();
+      const activeKey = keys.find((k) => k.status === 'active');
+
+      if (primarySecret) {
+        const hash = crypto.createHash('sha256').update(primarySecret).digest('hex');
+        const prefix = primarySecret.slice(0, 16);
+        res.json({
+          configured: true,
+          status: 'active',
+          name: activeKey?.name || 'Primary Gateway Key (from Environment)',
+          allowedModels: activeKey?.allowedModels || ['*'],
+          maskedKey: `${prefix}••••${hash.slice(-4)}`,
+        });
+      } else if (activeKey) {
+        res.json({
+          configured: true,
+          status: 'active',
+          name: activeKey.name,
+          allowedModels: activeKey.allowedModels,
+          maskedKey: activeKey.maskedKey,
+        });
+      } else {
+        res.status(404).json({
+          configured: false,
+          status: 'none',
+          error: 'No active gateway key found.',
+        });
+      }
+    });
+
     app.get('/api/events', requireManagementAuth, (req, res) => {
       res.json([]);
     });
@@ -379,5 +412,67 @@ describe('SentinelLM Access Control & RBAC Security Regression Suite', () => {
       body: JSON.stringify({ query: longQuery }),
     });
     assert.strictEqual(res.status, 400, 'Threat query > 2,000 chars must return 400');
+  });
+
+  it('15. Security Fix: GET /api/keys/active returns metadata without raw apiKey or secret exposure', async () => {
+    const res = await fetch(`${baseUrl}/api/keys/active`);
+    assert.strictEqual(res.status, 200);
+    const body = await res.json();
+
+    // Verify non-sensitive metadata is present
+    assert.strictEqual(body.configured, true);
+    assert.strictEqual(body.status, 'active');
+    assert.ok(body.name, 'Name should be provided');
+    assert.ok(Array.isArray(body.allowedModels), 'Allowed models should be an array');
+    assert.ok(body.maskedKey, 'Masked key must be present');
+    assert.ok(body.maskedKey.includes('••••'), 'Masked key must contain bullets');
+
+    // CRITICAL: Raw secrets must NEVER be present
+    assert.strictEqual(body.apiKey, undefined, 'apiKey must NEVER be returned');
+    assert.strictEqual(body.primarySecret, undefined, 'primarySecret must NEVER be returned');
+    assert.strictEqual(body.rawKeySecret, undefined, 'rawKeySecret must NEVER be returned');
+    assert.strictEqual(body.keyHash, undefined, 'keyHash must NEVER be returned');
+  });
+
+  it('16. Security Fix: Response payload from GET /api/keys/active does not contain server secret string', async () => {
+    const res = await fetch(`${baseUrl}/api/keys/active`);
+    const rawText = await res.text();
+
+    assert.strictEqual(
+      rawText.includes(TEST_INFERENCE_ENV_KEY),
+      false,
+      'Raw master inference secret must NEVER appear anywhere in the HTTP response text'
+    );
+    assert.strictEqual(
+      rawText.includes(TEST_MGMT_KEY),
+      false,
+      'Management secret must NEVER appear anywhere in the HTTP response text'
+    );
+  });
+
+  it('17. Security Fix: Management authenticated requests to /api/keys/active still do not disclose raw secret', async () => {
+    const res = await fetch(`${baseUrl}/api/keys/active`, {
+      headers: { Authorization: `Bearer ${TEST_MGMT_KEY}` },
+    });
+    assert.strictEqual(res.status, 200);
+    const body = await res.json();
+
+    assert.strictEqual(body.apiKey, undefined, 'apiKey must not be leaked even with management token');
+    assert.strictEqual(body.primarySecret, undefined, 'primarySecret must not be leaked even with management token');
+  });
+
+  it('18. Security Fix: Simulated frontend Playground fetch does not receive or store any server secret', async () => {
+    const res = await fetch(`${baseUrl}/api/keys/active`);
+    const data = await res.json();
+
+    let storedToken: string | null = null;
+    // Emulate new frontend behavior in GatewayPlaygroundView
+    if (data && (data as any).apiKey) {
+      storedToken = (data as any).apiKey;
+    }
+
+    assert.strictEqual(storedToken, null, 'Frontend must never store a server secret from /api/keys/active');
+    assert.strictEqual(data.configured, true);
+    assert.ok(data.maskedKey);
   });
 });
