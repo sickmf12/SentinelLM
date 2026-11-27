@@ -62,10 +62,7 @@ export const SecurityIdentityHero: React.FC<SecurityIdentityHeroProps> = ({
                 </span>
               </h1>
               <p className="text-xs sm:text-sm text-gray-300 leading-relaxed font-sans">
-                Real-time security gateway inspecting client completions prior to upstream forwarding. 
-                Tri-layer defense combines the <span className="text-white font-medium">15-Category Deterministic Engine</span>, 
-                <span className="text-teal-300 font-medium"> NVIDIA Safety Guard 8B</span>, and 
-                <span className="text-indigo-300 font-medium"> BGE-M3 RAG Threat Intelligence</span>.
+                SentinelLM protects LLM traffic using <span className="text-white font-medium">15 deterministic rules</span>, <span className="text-teal-300 font-medium">NVIDIA Safety Guard 8B</span>, and <span className="text-indigo-300 font-medium">BGE-M3 threat intelligence</span>.
               </p>
             </div>
 

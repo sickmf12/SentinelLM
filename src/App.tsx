@@ -42,7 +42,14 @@ export default function App() {
   useEffect(() => {
     fetchGlobalData();
     const interval = setInterval(fetchGlobalData, 10000);
-    return () => clearInterval(interval);
+    const onAuthChange = () => fetchGlobalData();
+    window.addEventListener('sentinel-admin-authorized', onAuthChange);
+    window.addEventListener('sentinel-admin-unauthorized', onAuthChange);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('sentinel-admin-authorized', onAuthChange);
+      window.removeEventListener('sentinel-admin-unauthorized', onAuthChange);
+    };
   }, []);
 
   return (

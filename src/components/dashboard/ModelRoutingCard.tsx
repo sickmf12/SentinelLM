@@ -56,30 +56,32 @@ export const ModelRoutingCard: React.FC<ModelRoutingCardProps> = ({
         {/* Production Models Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-3">
           {/* Model 1: Primary Generation Model */}
-          <div className="p-4 rounded-xl bg-gradient-to-br from-[#111928] to-[#0A101A] border border-emerald-900/40 hover:border-emerald-600/50 transition-all space-y-3">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center space-x-2">
-                <span className="font-mono font-bold text-white text-sm">nvidia-chat</span>
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-700/80 shrink-0">
-                  Active Production
+          <div className="p-4 rounded-xl bg-gradient-to-br from-[#111928] to-[#0A101A] border border-emerald-900/40 hover:border-emerald-600/50 transition-all space-y-3 flex flex-col justify-between">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center space-x-2">
+                  <span className="font-mono font-bold text-white text-sm tracking-wide">nvidia-chat</span>
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-700/80 shrink-0">
+                    Active Production
+                  </span>
+                </div>
+                <span className="relative flex h-2 w-2 shrink-0">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
                 </span>
               </div>
-              <span className="relative flex h-2 w-2 shrink-0">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
-              </span>
-            </div>
 
-            <div className="space-y-1.5">
-              <div className="text-[11px] text-gray-400 font-sans">
-                Upstream Target:
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-gray-400 font-sans">
+                  Upstream Target Model:
+                </div>
+                <div className="px-2.5 py-1.5 rounded-lg bg-[#060910] border border-gray-800/90 font-mono text-xs text-emerald-300 break-all select-all shadow-inner">
+                  nvidia/nemotron-3.5-lightning-30b-a3b
+                </div>
+                <p className="text-[11px] text-gray-400 font-sans">
+                  Primary 30B reasoning & text generation provider.
+                </p>
               </div>
-              <div className="px-2.5 py-1.5 rounded-md bg-[#060910] border border-gray-800 font-mono text-xs text-emerald-300 break-all select-all">
-                nvidia/nemotron-3.5-lightning-30b-a3b
-              </div>
-              <p className="text-[11px] text-gray-400 font-sans">
-                Primary 30B reasoning & chat generation model.
-              </p>
             </div>
 
             <div className="pt-2 border-t border-gray-800/80 flex items-center justify-between text-xs">
@@ -95,34 +97,36 @@ export const ModelRoutingCard: React.FC<ModelRoutingCardProps> = ({
           </div>
 
           {/* Model 2: Primary AI Safety Classifier */}
-          <div className="p-4 rounded-xl bg-gradient-to-br from-[#111928] to-[#0A101A] border border-teal-900/40 hover:border-teal-600/50 transition-all space-y-3">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center space-x-2">
-                <span className="font-mono font-bold text-white text-sm">nvidia-safety-guard</span>
-                <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border shrink-0 ${
-                  isSafetyGuardOnline 
-                    ? 'bg-teal-950 text-teal-300 border-teal-700/80' 
-                    : 'bg-amber-950 text-amber-300 border-amber-700/80'
-                }`}>
-                  {isSafetyGuardOnline ? 'Classifier Online' : 'Degraded Fallback'}
+          <div className="p-4 rounded-xl bg-gradient-to-br from-[#111928] to-[#0A101A] border border-teal-900/40 hover:border-teal-600/50 transition-all space-y-3 flex flex-col justify-between">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center space-x-2">
+                  <span className="font-mono font-bold text-white text-sm tracking-wide">nvidia-safety-guard</span>
+                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border shrink-0 ${
+                    isSafetyGuardOnline 
+                      ? 'bg-teal-950 text-teal-300 border-teal-700/80' 
+                      : 'bg-amber-950 text-amber-300 border-amber-700/80'
+                  }`}>
+                    {isSafetyGuardOnline ? 'Classifier Online' : 'Degraded Fallback'}
+                  </span>
+                </div>
+                <span className="relative flex h-2 w-2 shrink-0">
+                  <span className={`animate-ping absolute inline-flex h-full w-full rounded-full ${isSafetyGuardOnline ? 'bg-teal-400' : 'bg-amber-400'} opacity-75`} />
+                  <span className={`relative inline-flex rounded-full h-2 w-2 ${isSafetyGuardOnline ? 'bg-teal-400' : 'bg-amber-400'}`} />
                 </span>
               </div>
-              <span className="relative flex h-2 w-2 shrink-0">
-                <span className={`animate-ping absolute inline-flex h-full w-full rounded-full ${isSafetyGuardOnline ? 'bg-teal-400' : 'bg-amber-400'} opacity-75`} />
-                <span className={`relative inline-flex rounded-full h-2 w-2 ${isSafetyGuardOnline ? 'bg-teal-400' : 'bg-amber-400'}`} />
-              </span>
-            </div>
 
-            <div className="space-y-1.5">
-              <div className="text-[11px] text-gray-400 font-sans">
-                Guardrail Target:
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-gray-400 font-sans">
+                  AI Guardrail Target:
+                </div>
+                <div className="px-2.5 py-1.5 rounded-lg bg-[#060910] border border-gray-800/90 font-mono text-xs text-teal-300 break-all select-all shadow-inner">
+                  nvidia/llama-3.1-nemotron-safety-guard-8b-v3
+                </div>
+                <p className="text-[11px] text-gray-400 font-sans">
+                  Dedicated 8B safety classifier for prompt injection & jailbreaks.
+                </p>
               </div>
-              <div className="px-2.5 py-1.5 rounded-md bg-[#060910] border border-gray-800 font-mono text-xs text-teal-300 break-all select-all">
-                nvidia/llama-3.1-nemotron-safety-guard-8b-v3
-              </div>
-              <p className="text-[11px] text-gray-400 font-sans">
-                Dedicated 8B safety classifier for prompt injection & jailbreaks.
-              </p>
             </div>
 
             <div className="pt-2 border-t border-gray-800/80 flex items-center justify-between text-xs">
@@ -146,7 +150,7 @@ export const ModelRoutingCard: React.FC<ModelRoutingCardProps> = ({
           <span className="font-sans">
             <strong className="text-amber-300 font-semibold">Dev & Inactive Filter: </strong>
             <code className="text-gray-300 font-mono bg-black/40 px-1 py-0.5 rounded">nvidia-nemotron-70b</code> and{' '}
-            <code className="text-gray-300 font-mono bg-black/40 px-1 py-0.5 rounded">gemini-2.5-flash</code> (AI Studio dev) are excluded from live gateway traffic.
+            <code className="text-gray-300 font-mono bg-black/40 px-1 py-0.5 rounded">gemini-2.5-flash</code> (AI Studio dev) are excluded from live production traffic.
           </span>
         </div>
         <span className="text-[10px] font-mono text-gray-500 shrink-0">Traffic Isolated</span>
