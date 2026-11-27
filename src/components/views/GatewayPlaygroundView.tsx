@@ -36,29 +36,18 @@ export const GatewayPlaygroundView: React.FC = () => {
   const [activeKeyInfo, setActiveKeyInfo] = useState<{
     name: string;
     allowedModels: string[];
-    maskedKey: string;
+    maskedKey?: string;
   } | null>(null);
 
   useEffect(() => {
-    // 1. Fetch active client key from gateway
+    // 1. Fetch active client key metadata from gateway (never exposes or stores server secret)
     fetch('/api/keys/active')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) {
-          if (data.configured && data.apiKey) {
-            setAuthKey((prev) => {
-              const cleanPrev = (prev || '').trim();
-              if (!cleanPrev || cleanPrev.includes('•') || cleanPrev.includes('****')) {
-                setStoredClientApiKey(data.apiKey);
-                return data.apiKey;
-              }
-              return cleanPrev;
-            });
-          }
           setActiveKeyInfo({
             name: data.name || 'Primary Gateway Key',
             allowedModels: data.allowedModels || ['*'],
-            maskedKey: data.maskedKey || '',
           });
         }
       })

@@ -45,10 +45,8 @@ export const ApiKeysView: React.FC = () => {
     try {
       const res = await adminFetch('/api/keys/active');
       if (res.ok) {
-        const data = await res.json();
-        if (data.apiKey) {
-          setActiveGatewayKeySecret(data.apiKey);
-        }
+        // /api/keys/active returns non-sensitive metadata only
+        await res.json();
       }
     } catch {
       // ignore

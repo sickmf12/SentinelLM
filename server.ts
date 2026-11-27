@@ -19,7 +19,7 @@ import { providerRegistry } from './gateway/providers/registry.ts';
 import { VERIFIED_THREAT_KNOWLEDGE } from './gateway/rag/knowledgeBase.ts';
 import { ragThreatClient } from './gateway/rag/ragClient.ts';
 import { ruleEngine } from './gateway/rules/engine.ts';
-import { sentinelStore, ClientApiKey } from './gateway/storage/store.ts';
+import { sentinelStore, ClientApiKey, ClientApiKeyPublicMetadata, SentinelStore } from './gateway/storage/store.ts';
 import { dbManager } from './gateway/storage/db.ts';
 import { credentialsStore } from './gateway/storage/credentialsStore.ts';
 import {
@@ -1105,36 +1105,36 @@ app.post('/api/policy', requireManagementAuth, (req, res) => {
 });
 
 // API Keys
-// Active Key Endpoint for Gateway Playground (returns active configured gateway token if available)
-app.get('/api/keys/active', (req, res) => {
-  const primarySecret = sentinelStore.getPrimaryApiKeySecret();
-  const keys = sentinelStore.getApiKeys();
-  const activeKey = keys.find((k) => k.status === 'active');
+// Active Key Metadata Endpoint for Gateway Playground (returns safe non-sensitive configuration status and metadata, zero secret derivation)
+export function handleGetActiveKey(req: Request, res: Response, store: SentinelStore = sentinelStore) {
+  const primarySecret = store.getPrimaryApiKeySecret();
+  const keys = store.getApiKeys();
+  const activeKey = keys.find((k: ClientApiKeyPublicMetadata) => k.status === 'active');
 
   if (primarySecret) {
-    const hash = crypto.createHash('sha256').update(primarySecret).digest('hex');
-    const prefix = primarySecret.slice(0, 16);
     res.json({
       configured: true,
-      apiKey: primarySecret,
+      status: 'active',
       name: activeKey?.name || 'Primary Gateway Key (from Environment)',
       allowedModels: activeKey?.allowedModels || ['*'],
-      maskedKey: `${prefix}••••${hash.slice(-4)}`,
     });
   } else if (activeKey) {
     res.json({
-      configured: false,
+      configured: true,
+      status: 'active',
       name: activeKey.name,
-      allowedModels: activeKey.allowedModels,
-      maskedKey: activeKey.maskedKey,
+      allowedModels: activeKey.allowedModels || ['*'],
     });
   } else {
     res.status(404).json({
       configured: false,
+      status: 'none',
       error: 'No active gateway key found.',
     });
   }
-});
+}
+
+app.get('/api/keys/active', (req, res) => handleGetActiveKey(req, res, sentinelStore));
 
 app.get('/api/keys', requireManagementAuth, (req, res) => {
   res.json(sentinelStore.getApiKeys());
@@ -1365,7 +1365,15 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('[SentinelLM] Fatal startup error:', err);
-  process.exit(1);
-});
+export { app };
+
+const isDirectRun = process.argv[1] && (
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) && !process.argv.includes('--test');
+
+if (isDirectRun) {
+  startServer().catch((err) => {
+    console.error('[SentinelLM] Fatal startup error:', err);
+    process.exit(1);
+  });
+}

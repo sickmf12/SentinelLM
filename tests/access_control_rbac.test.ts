@@ -1,10 +1,13 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
 import express, { Request, Response, NextFunction } from 'express';
 import crypto from 'node:crypto';
 import { SentinelStore, ClientApiKey } from '../gateway/storage/store.ts';
 import { SlidingWindowRateLimiter, createRateLimitMiddleware } from '../gateway/core/rateLimiter.ts';
+import { handleGetActiveKey } from '../server.ts';
 
 describe('SentinelLM Access Control & RBAC Security Regression Suite', () => {
   let server: http.Server;
@@ -123,6 +126,9 @@ describe('SentinelLM Access Control & RBAC Security Regression Suite', () => {
     app.get('/api/keys', requireManagementAuth, (req, res) => {
       res.json(testStore.getApiKeys());
     });
+
+    // Production route handler from server.ts (exercising actual route implementation)
+    app.get('/api/keys/active', (req, res) => handleGetActiveKey(req, res, testStore));
 
     app.get('/api/events', requireManagementAuth, (req, res) => {
       res.json([]);
@@ -379,5 +385,148 @@ describe('SentinelLM Access Control & RBAC Security Regression Suite', () => {
       body: JSON.stringify({ query: longQuery }),
     });
     assert.strictEqual(res.status, 400, 'Threat query > 2,000 chars must return 400');
+  });
+
+  it('15. Security Fix: Production handleGetActiveKey returns metadata without raw apiKey or secret exposure', async () => {
+    const res = await fetch(`${baseUrl}/api/keys/active`);
+    assert.strictEqual(res.status, 200);
+    const body = await res.json();
+
+    // Verify non-sensitive metadata is present
+    assert.strictEqual(body.configured, true);
+    assert.strictEqual(body.status, 'active');
+    assert.ok(body.name, 'Name should be provided');
+    assert.ok(Array.isArray(body.allowedModels), 'Allowed models should be an array');
+
+    // CRITICAL: Raw secrets must NEVER be present
+    assert.strictEqual(body.apiKey, undefined, 'apiKey must NEVER be returned');
+    assert.strictEqual(body.primarySecret, undefined, 'primarySecret must NEVER be returned');
+    assert.strictEqual(body.rawKeySecret, undefined, 'rawKeySecret must NEVER be returned');
+    assert.strictEqual(body.secret, undefined, 'secret must NEVER be returned');
+    assert.strictEqual(body.keyHash, undefined, 'keyHash must NEVER be returned');
+
+    // CRITICAL: No partially derived prefix, suffix, hash, or masked value
+    assert.strictEqual(body.maskedKey, undefined, 'maskedKey must NEVER be returned (no partial secret exposure)');
+    assert.strictEqual(body.keyPrefix, undefined, 'keyPrefix must NEVER be returned');
+    assert.strictEqual(body.fingerprint, undefined, 'fingerprint must NEVER be returned');
+  });
+
+  it('16. Security Fix: Response payload from production route does not contain any secret, prefix, suffix, or hash', async () => {
+    const res = await fetch(`${baseUrl}/api/keys/active`);
+    const rawText = await res.text();
+    const secretHash = crypto.createHash('sha256').update(TEST_INFERENCE_ENV_KEY).digest('hex');
+
+    // Full secret check
+    assert.strictEqual(
+      rawText.includes(TEST_INFERENCE_ENV_KEY),
+      false,
+      'Raw master inference secret must NEVER appear anywhere in the HTTP response text'
+    );
+    // Secret prefix check (first 16 chars)
+    assert.strictEqual(
+      rawText.includes(TEST_INFERENCE_ENV_KEY.slice(0, 16)),
+      false,
+      'Secret prefix must NEVER appear anywhere in the HTTP response text'
+    );
+    // Secret suffix check (last 8 chars)
+    assert.strictEqual(
+      rawText.includes(TEST_INFERENCE_ENV_KEY.slice(-8)),
+      false,
+      'Secret suffix must NEVER appear anywhere in the HTTP response text'
+    );
+    // Secret SHA-256 hash check
+    assert.strictEqual(
+      rawText.includes(secretHash),
+      false,
+      'Secret SHA-256 hash must NEVER appear anywhere in the HTTP response text'
+    );
+    // Secret hash slice check
+    assert.strictEqual(
+      rawText.includes(secretHash.slice(-4)),
+      false,
+      'Secret hash slice must NEVER appear anywhere in the HTTP response text'
+    );
+    // Management secret check
+    assert.strictEqual(
+      rawText.includes(TEST_MGMT_KEY),
+      false,
+      'Management secret must NEVER appear anywhere in the HTTP response text'
+    );
+  });
+
+  it('17. Security Fix: Management authenticated requests to production route still do not disclose secret or maskedKey', async () => {
+    const res = await fetch(`${baseUrl}/api/keys/active`, {
+      headers: { Authorization: `Bearer ${TEST_MGMT_KEY}` },
+    });
+    assert.strictEqual(res.status, 200);
+    const body = await res.json();
+
+    assert.strictEqual(body.apiKey, undefined, 'apiKey must not be leaked even with management token');
+    assert.strictEqual(body.primarySecret, undefined, 'primarySecret must not be leaked even with management token');
+    assert.strictEqual(body.maskedKey, undefined, 'maskedKey must not be leaked even with management token');
+  });
+
+  it('18. Security Fix: Production route handles unconfigured / empty key store safely with 404 and zero secret disclosure', async () => {
+    // Isolated store with empty credentials
+    const emptyStore = new SentinelStore();
+    (emptyStore as any).apiKeys = [];
+    (emptyStore as any).getPrimaryApiKeySecret = () => null;
+
+    let statusCode = 0;
+    let jsonResult: any = null;
+    const mockReq = {} as any;
+    const mockRes = {
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(data: any) {
+        jsonResult = data;
+        return this;
+      },
+    } as any;
+
+    handleGetActiveKey(mockReq, mockRes, emptyStore);
+
+    assert.strictEqual(statusCode, 404, 'Must return HTTP 404 when no active gateway key is found');
+    assert.strictEqual(jsonResult.configured, false);
+    assert.strictEqual(jsonResult.status, 'none');
+    assert.strictEqual(jsonResult.apiKey, undefined);
+    assert.strictEqual(jsonResult.primarySecret, undefined);
+    assert.strictEqual(jsonResult.maskedKey, undefined);
+  });
+
+  it('19. Security Fix: Verify GatewayPlaygroundView source code never extracts or stores server secrets from /api/keys/active', () => {
+    const playgroundFilePath = path.resolve(import.meta.dirname, '../src/components/views/GatewayPlaygroundView.tsx');
+    const sourceCode = fs.readFileSync(playgroundFilePath, 'utf-8');
+
+    // Ensure the old vulnerability pattern is completely eliminated from source code
+    assert.strictEqual(
+      sourceCode.includes('setStoredClientApiKey(data.apiKey)'),
+      false,
+      'GatewayPlaygroundView must NEVER auto-store data.apiKey into client storage'
+    );
+    assert.strictEqual(
+      sourceCode.includes('data.apiKey'),
+      false,
+      'GatewayPlaygroundView must NEVER access data.apiKey from /api/keys/active response'
+    );
+  });
+
+  it('20. Security Fix: Legitimate client API-key authentication remains fully functional', async () => {
+    const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${testKeyCompanyChat.rawKeySecret}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'company-chat',
+        messages: [{ role: 'user', content: 'test legitimate inference auth' }],
+      }),
+    });
+    assert.strictEqual(res.status, 200, 'Legitimate client API key must succeed for inference');
+    const json = await res.json();
+    assert.strictEqual(json.model, 'company-chat');
   });
 });

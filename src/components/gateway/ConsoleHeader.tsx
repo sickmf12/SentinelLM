@@ -16,7 +16,7 @@ interface ConsoleHeaderProps {
   activeKeyInfo?: {
     name: string;
     allowedModels: string[];
-    maskedKey: string;
+    maskedKey?: string;
   } | null;
   onCopyCurl: () => void;
   copiedCurl: boolean;
