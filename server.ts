@@ -215,28 +215,25 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
     return;
   }
 
-  // 5. Extract text content across all messages for security inspection
-  const combinedPrompt = payload.messages
-    .map((m) => {
-      const text = typeof m.content === 'string' 
-        ? m.content 
-        : Array.isArray(m.content) 
-          ? m.content.map(c => c.text || '').join(' ') 
-          : '';
-      return `[${m.role.toUpperCase()}]: ${text}`;
-    })
-    .join('\n');
+  // 5. Extract latest user message for security inspection (preventing historical turns & assistant notices from polluting detection)
+  const userMessages = payload.messages.filter((m) => m.role === 'user');
+  const targetMessage = userMessages.length > 0 ? userMessages[userMessages.length - 1] : payload.messages[payload.messages.length - 1];
+  const promptToScan = typeof targetMessage?.content === 'string'
+    ? targetMessage.content
+    : Array.isArray(targetMessage?.content)
+      ? targetMessage.content.map((c) => c.text || '').join(' ')
+      : '';
 
   // 6. Run Automatic Security Pipeline
-  const ruleResult = ruleEngine.evaluate(combinedPrompt);
+  const ruleResult = ruleEngine.evaluate(promptToScan);
   const [aiResult, ragResult] = await Promise.all([
-    nemotronClassifier.classify(combinedPrompt, 'prompt'),
-    ragThreatClient.retrieve(combinedPrompt, 2),
+    nemotronClassifier.classify(promptToScan, 'prompt'),
+    ragThreatClient.retrieve(promptToScan, 2),
   ]);
 
   const decision = decisionEngine.arbitrate(
     requestId,
-    combinedPrompt,
+    promptToScan,
     ruleResult,
     aiResult,
     ragResult,
