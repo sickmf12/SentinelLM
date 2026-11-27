@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   LayoutDashboard,
   ShieldAlert,
@@ -10,6 +10,9 @@ import {
   FlaskConical,
   Sliders,
   KeyRound,
+  ChevronLeft,
+  ChevronRight,
+  Shield,
 } from 'lucide-react';
 
 export type NavTab = 
@@ -31,6 +34,8 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, activeIncidentsCount = 0 }) => {
+  const [isCollapsed, setIsCollapsed] = useState(false);
+
   const navSections = [
     {
       heading: 'ANALYSIS & GATEWAY',
@@ -60,13 +65,35 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, activ
   ];
 
   return (
-    <aside className="w-64 bg-[#0B101B] border-r border-gray-800 flex flex-col justify-between shrink-0 min-h-[calc(100vh-4rem)]">
-      <div className="py-4 px-3 space-y-6">
+    <aside
+      className={`bg-[#070A0F] border-r border-[#161F2E] flex flex-col justify-between shrink-0 min-h-[calc(100vh-4rem)] transition-all duration-300 z-30 ${
+        isCollapsed ? 'w-16' : 'w-64'
+      }`}
+    >
+      <div className="py-4 px-2.5 space-y-6">
+        {/* Sidebar Collapse Toggle Button */}
+        <div className="flex items-center justify-between px-2 pb-1 border-b border-gray-800/60">
+          {!isCollapsed && (
+            <span className="text-[10px] font-mono font-bold tracking-widest text-gray-500 uppercase">
+              Navigation
+            </span>
+          )}
+          <button
+            onClick={() => setIsCollapsed(!isCollapsed)}
+            className="p-1 rounded-md text-gray-400 hover:text-white hover:bg-[#141C2B] transition mx-auto cursor-pointer"
+            title={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            {isCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+          </button>
+        </div>
+
         {navSections.map((section, idx) => (
           <div key={idx} className="space-y-1">
-            <div className="px-3 text-[10px] font-bold tracking-wider text-gray-500 uppercase">
-              {section.heading}
-            </div>
+            {!isCollapsed && (
+              <div className="px-3 text-[10px] font-mono font-bold tracking-wider text-gray-500 uppercase">
+                {section.heading}
+              </div>
+            )}
             {section.items.map((item) => {
               const Icon = item.icon;
               const isActive = currentTab === item.id;
@@ -74,27 +101,37 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, activ
                 <button
                   key={item.id}
                   onClick={() => onTabChange(item.id)}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-all group ${
+                  title={isCollapsed ? item.label : undefined}
+                  className={`w-full flex items-center ${
+                    isCollapsed ? 'justify-center px-2' : 'justify-between px-3'
+                  } py-2.5 rounded-lg text-xs font-medium transition-all group cursor-pointer ${
                     isActive
-                      ? 'bg-[#111928] text-white border-l-4 border-[#76B900] shadow-sm'
-                      : 'text-gray-400 hover:text-gray-200 hover:bg-[#111928]/50'
+                      ? 'bg-[#111928] text-white border-l-4 border-teal-400 shadow-sm shadow-teal-500/10'
+                      : 'text-gray-400 hover:text-gray-200 hover:bg-[#111928]/60'
                   }`}
                 >
                   <div className="flex items-center space-x-2.5">
-                    <Icon className={`w-4 h-4 transition-colors ${
-                      isActive ? 'text-[#76B900]' : 'text-gray-400 group-hover:text-gray-300'
-                    }`} />
-                    <span>{item.label}</span>
+                    <Icon
+                      className={`w-4 h-4 shrink-0 transition-colors ${
+                        isActive ? 'text-teal-400' : 'text-gray-400 group-hover:text-gray-200'
+                      }`}
+                    />
+                    {!isCollapsed && <span>{item.label}</span>}
                   </div>
-                  {item.badge && (
-                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-gray-800 text-gray-300 border border-gray-700">
-                      {item.badge}
-                    </span>
-                  )}
-                  {item.highlight && (
-                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#76B900]/20 text-[#76B900] border border-[#76B900]/30 animate-pulse">
-                      Live
-                    </span>
+
+                  {!isCollapsed && (
+                    <div className="flex items-center space-x-1.5">
+                      {item.badge && (
+                        <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-gray-800 text-gray-300 border border-gray-700">
+                          {item.badge}
+                        </span>
+                      )}
+                      {item.highlight && (
+                        <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-teal-950/80 text-teal-300 border border-teal-500/40 animate-pulse">
+                          Live
+                        </span>
+                      )}
+                    </div>
                   )}
                 </button>
               );
@@ -104,13 +141,18 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, activ
       </div>
 
       {/* Footer Info Box */}
-      <div className="p-4 m-3 rounded-lg bg-[#111928] border border-gray-800 text-[11px] text-gray-400 space-y-1.5">
-        <div className="flex items-center justify-between text-gray-300 font-semibold">
-          <span>Classifier Engine</span>
-          <span className="text-[#76B900]">Active</span>
+      <div className={`p-3 m-2.5 rounded-xl bg-[#0E1420] border border-[#1E293B] text-[11px] text-gray-400 space-y-1 ${
+        isCollapsed ? 'hidden' : 'block'
+      }`}>
+        <div className="flex items-center justify-between text-gray-200 font-semibold font-mono text-[11px]">
+          <span className="flex items-center space-x-1">
+            <Shield className="w-3 h-3 text-teal-400" />
+            <span>Classifier Engine</span>
+          </span>
+          <span className="text-teal-400 font-bold">ONLINE</span>
         </div>
-        <p className="text-[10px] text-gray-500">
-          NVIDIA Nemotron 3.5 Content Safety + Deterministic 15-Category Engine.
+        <p className="text-[10px] text-gray-400 leading-tight">
+          NVIDIA Nemotron + 15-Category Deterministic Engine.
         </p>
       </div>
     </aside>

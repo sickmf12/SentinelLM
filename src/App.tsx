@@ -46,9 +46,10 @@ export default function App() {
   }, []);
 
   return (
-    <div className="min-h-screen bg-[#0B101B] text-[#F3F4F6] flex flex-col font-sans">
+    <div className="min-h-screen bg-[#080C14] text-[#F3F4F6] flex flex-col font-sans">
       {/* Global Header */}
       <Header
+        currentTab={currentTab}
         health={health}
         onOpenPlayground={() => setCurrentTab('gateway-playground')}
       />

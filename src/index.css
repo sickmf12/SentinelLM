@@ -2,7 +2,7 @@
 
 @layer base {
   body {
-    background-color: #0B101B;
+    background-color: #080C14;
     color: #F3F4F6;
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     margin: 0;
@@ -21,12 +21,12 @@
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0B101B;
+  background: #080C14;
 }
 ::-webkit-scrollbar-thumb {
-  background: #1F2A37;
+  background: #1E293B;
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #374151;
+  background: #334155;
 }
