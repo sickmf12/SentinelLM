@@ -11,7 +11,7 @@ import { AuditLogsView } from './components/views/AuditLogsView.tsx';
 import { TestLabView } from './components/views/TestLabView.tsx';
 import { PolicyEngineView } from './components/views/PolicyEngineView.tsx';
 import { ApiKeysView } from './components/views/ApiKeysView.tsx';
-import { adminFetch } from './services/adminAuth.ts';
+import { adminFetch, isManagementAuthenticated } from './services/adminAuth.ts';
 
 export default function App() {
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
@@ -21,17 +21,20 @@ export default function App() {
 
   const fetchGlobalData = async () => {
     try {
-      const [hRes, sRes, eRes] = await Promise.all([
+      const isAuth = isManagementAuthenticated();
+      const promises: [Promise<Response>, Promise<Response>, Promise<Response | null>] = [
         fetch('/api/health'),
         fetch('/api/stats'),
-        adminFetch('/api/events'),
-      ]);
+        isAuth ? adminFetch('/api/events', {}, { silent: true }) : Promise.resolve(null),
+      ];
+
+      const [hRes, sRes, eRes] = await Promise.all(promises);
 
       if (hRes.ok) setHealth(await hRes.json());
       if (sRes.ok) setStats(await sRes.json());
-      if (eRes.ok) {
+      if (eRes && eRes.ok) {
         setEvents(await eRes.json());
-      } else {
+      } else if (!isAuth) {
         setEvents([]);
       }
     } catch {

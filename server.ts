@@ -496,6 +496,21 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
 
 // Authentication middleware for management endpoints
 function requireManagementAuth(req: Request, res: Response, next: NextFunction) {
+  // NOTE: Referer and Origin headers are intentionally ignored and NEVER grant access.
+  const authHeader = req.headers['authorization'] || req.headers['x-admin-key'] || req.headers['x-sentinel-key'];
+  const token = typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+
+  if (!token) {
+    res.status(401).json({
+      error: {
+        message: 'Administrative authentication required. Provide a valid Bearer token in Authorization header.',
+        type: 'authentication_error',
+        code: 'unauthorized',
+      },
+    });
+    return;
+  }
+
   const remoteIp = (req.socket.remoteAddress || req.ip || 'anonymous').toString();
   const rateCheck = managementLimiter.check(remoteIp);
   res.setHeader('X-RateLimit-Limit', managementLimiter.getMaxRequests().toString());
@@ -510,21 +525,6 @@ function requireManagementAuth(req: Request, res: Response, next: NextFunction) 
         type: 'rate_limit_error',
         code: 'rate_limit_exceeded',
         retryAfterSeconds: Math.ceil(rateCheck.resetMs / 1000),
-      },
-    });
-    return;
-  }
-
-  // NOTE: Referer and Origin headers are intentionally ignored and NEVER grant access.
-  const authHeader = req.headers['authorization'] || req.headers['x-admin-key'] || req.headers['x-sentinel-key'];
-  const token = typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
-
-  if (!token) {
-    res.status(401).json({
-      error: {
-        message: 'Administrative authentication required. Provide a valid Bearer token in Authorization header.',
-        type: 'authentication_error',
-        code: 'unauthorized',
       },
     });
     return;
@@ -562,7 +562,69 @@ function requireManagementAuth(req: Request, res: Response, next: NextFunction) 
 }
 
 // Dedicated Administrative Verification Endpoint
-app.get('/api/auth/admin/verify', requireManagementAuth, (req, res) => {
+// Uses authAttemptsLimiter to decouple authentication verification attempts from operational management quotas
+app.get('/api/auth/admin/verify', (req: Request, res: Response) => {
+  const authHeader = req.headers['authorization'] || req.headers['x-admin-key'] || req.headers['x-sentinel-key'];
+  const token = typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+
+  if (!token) {
+    res.status(401).json({
+      error: {
+        message: 'Administrative authentication required. Provide a valid Bearer token in Authorization header.',
+        type: 'authentication_error',
+        code: 'unauthorized',
+      },
+    });
+    return;
+  }
+
+  const remoteIp = (req.socket.remoteAddress || req.ip || 'anonymous').toString();
+  const authCheck = authAttemptsLimiter.check(remoteIp);
+  res.setHeader('X-RateLimit-Limit', authAttemptsLimiter.getMaxRequests().toString());
+  res.setHeader('X-RateLimit-Remaining', authCheck.remaining.toString());
+  res.setHeader('X-RateLimit-Reset', Math.ceil(authCheck.resetMs / 1000).toString());
+
+  if (!authCheck.allowed) {
+    res.setHeader('Retry-After', Math.ceil(authCheck.resetMs / 1000).toString());
+    res.status(429).json({
+      error: {
+        message: 'Too many authentication attempts. Please retry later.',
+        type: 'rate_limit_error',
+        code: 'auth_rate_limit_exceeded',
+        retryAfterSeconds: Math.ceil(authCheck.resetMs / 1000),
+      },
+    });
+    return;
+  }
+
+  const expectedKey = credentialsStore.getManagementKey();
+  if (!expectedKey) {
+    res.status(500).json({
+      error: {
+        message: 'Management key not configured on server.',
+        type: 'server_configuration_error',
+        code: 'management_key_missing',
+      },
+    });
+    return;
+  }
+
+  // Constant-time comparison
+  const tokenBuf = Buffer.from(token);
+  const expectedBuf = Buffer.from(expectedKey);
+  const isValid = tokenBuf.length === expectedBuf.length && crypto.timingSafeEqual(tokenBuf, expectedBuf);
+
+  if (!isValid) {
+    res.status(401).json({
+      error: {
+        message: 'Invalid management key. Access denied.',
+        type: 'authentication_error',
+        code: 'unauthorized',
+      },
+    });
+    return;
+  }
+
   res.json({
     ok: true,
     status: 'authenticated',

@@ -566,14 +566,17 @@ export class CredentialsStore {
  */
 export function getManagementKey(): string {
   if (process.env.SENTINEL_MANAGEMENT_KEY && process.env.SENTINEL_MANAGEMENT_KEY.trim()) {
-    return process.env.SENTINEL_MANAGEMENT_KEY.trim();
+    const raw = process.env.SENTINEL_MANAGEMENT_KEY.trim();
+    const clean = raw.replace(/^["']|["']$/g, '').trim();
+    if (clean) return clean;
   }
 
   try {
     if (fs.existsSync(MANAGEMENT_KEY_FILE_PATH)) {
       const existing = fs.readFileSync(MANAGEMENT_KEY_FILE_PATH, 'utf-8').trim();
-      if (existing) {
-        return existing;
+      const clean = existing.replace(/^["']|["']$/g, '').trim();
+      if (clean) {
+        return clean;
       }
     }
   } catch (err) {

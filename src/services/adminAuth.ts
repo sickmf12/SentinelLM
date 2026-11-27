@@ -26,12 +26,20 @@ export function isManagementAuthenticated(): boolean {
   return Boolean(_managementToken);
 }
 
+export interface AdminFetchOptions {
+  silent?: boolean;
+}
+
 /**
  * Centralized adminFetch helper.
  * Automatically attaches Authorization header if token is in memory.
- * Emits 'sentinel-admin-unauthorized' event on HTTP 401.
+ * Emits 'sentinel-admin-unauthorized' event on HTTP 401 unless silent=true.
  */
-export async function adminFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+export async function adminFetch(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  options?: AdminFetchOptions
+): Promise<Response> {
   const headers = new Headers(init.headers || {});
 
   if (_managementToken && !headers.has('Authorization')) {
@@ -43,7 +51,7 @@ export async function adminFetch(input: RequestInfo | URL, init: RequestInit = {
     headers,
   });
 
-  if (response.status === 401) {
+  if (response.status === 401 && !options?.silent) {
     window.dispatchEvent(new CustomEvent('sentinel-admin-unauthorized'));
   }
 
@@ -72,9 +80,23 @@ export async function verifyAdminToken(candidateToken: string): Promise<{ succes
       return { success: true };
     }
 
+    let errorMsg = 'Invalid management key. Access denied.';
+    try {
+      const data = await res.json();
+      if (data?.error?.message) {
+        errorMsg = data.error.message;
+      }
+    } catch {
+      if (res.status === 429) {
+        errorMsg = 'Too many authentication attempts. Please wait a moment before retrying.';
+      } else if (res.status === 500) {
+        errorMsg = 'Management key not configured on server.';
+      }
+    }
+
     return {
       success: false,
-      message: 'Invalid management key. Access denied.',
+      message: errorMsg,
     };
   } catch (err) {
     return {
