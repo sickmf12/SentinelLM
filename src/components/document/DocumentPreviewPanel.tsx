@@ -194,6 +194,16 @@ export const DocumentPreviewPanel: React.FC<DocumentPreviewPanelProps> = ({
                     <span className="text-[10px] font-mono text-gray-500">
                       ({currentPage.charCount ?? currentPage.extractedLength ?? 0} characters)
                     </span>
+                    {currentPage.status === 'ocr_unavailable_scanned_page' && (
+                      <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800">
+                        OCR Unavailable (Scanned Page)
+                      </span>
+                    )}
+                    {currentPage.status === 'failed' && (
+                      <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-800">
+                        Extraction Failed
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center space-x-2">
                     <span

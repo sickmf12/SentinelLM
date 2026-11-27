@@ -9,6 +9,7 @@ import {
   AlertCircle,
   Copy,
   Check,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface FileIntelligenceCardProps {
@@ -23,6 +24,9 @@ interface FileIntelligenceCardProps {
   isComplete?: boolean;
   coveragePercentage?: number;
   engineUsed?: string;
+  totalPages?: number;
+  pagesProcessed?: number;
+  failedPages?: number;
 }
 
 export const FileIntelligenceCard: React.FC<FileIntelligenceCardProps> = ({
@@ -37,6 +41,9 @@ export const FileIntelligenceCard: React.FC<FileIntelligenceCardProps> = ({
   isComplete = true,
   coveragePercentage = 100,
   engineUsed,
+  totalPages,
+  pagesProcessed,
+  failedPages,
 }) => {
   const [sha256, setSha256] = useState<string>('Computing hash...');
   const [copied, setCopied] = useState<boolean>(false);
@@ -80,6 +87,8 @@ export const FileIntelligenceCard: React.FC<FileIntelligenceCardProps> = ({
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
+
+  const isPartial = !isComplete || coveragePercentage < 100 || (failedPages !== undefined && failedPages > 0);
 
   return (
     <div className="rounded-xl bg-[#0E1420] border border-gray-800 p-4 space-y-3.5">
@@ -143,13 +152,17 @@ export const FileIntelligenceCard: React.FC<FileIntelligenceCardProps> = ({
           </span>
           <span
             className={`font-mono font-bold block ${
-              isComplete ? 'text-emerald-400' : 'text-amber-400'
+              !isPartial ? 'text-emerald-400' : 'text-amber-400'
             }`}
           >
             {coveragePercentage}%
           </span>
           <span className="text-[10px] text-gray-400 font-mono">
-            {isComplete ? '100% Inspected' : 'Partial / Scanned'}
+            {!isPartial
+              ? '100% Inspected'
+              : failedPages !== undefined && failedPages > 0
+              ? `${failedPages} Uninspected`
+              : 'Partial / Review'}
           </span>
         </div>
       </div>

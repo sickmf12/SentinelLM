@@ -11,6 +11,7 @@ import {
   Terminal,
   Layers,
   HelpCircle,
+  FileWarning,
 } from 'lucide-react';
 
 interface Finding {
@@ -29,7 +30,7 @@ interface PageReport {
   preview: string;
   riskScore: number;
   status?: string;
-  findings: Array<{ title: string; severity: string; description: string }>;
+  findings: Array<{ title: string; severity: string; description: string; evidence?: string }>;
 }
 
 interface DocumentForensicsDrawerProps {
@@ -38,6 +39,9 @@ interface DocumentForensicsDrawerProps {
   extractedText: string;
   isComplete?: boolean;
   coveragePercentage?: number;
+  totalPages?: number;
+  pagesProcessed?: number;
+  failedPages?: number;
   warningMessage?: string;
   className?: string;
 }
@@ -48,11 +52,17 @@ export const DocumentForensicsDrawer: React.FC<DocumentForensicsDrawerProps> = (
   extractedText,
   isComplete = true,
   coveragePercentage = 100,
+  totalPages,
+  pagesProcessed,
+  failedPages,
   warningMessage,
   className = '',
 }) => {
   const [activeTab, setActiveTab] = useState<'findings' | 'pages' | 'text'>('findings');
   const [copiedText, setCopiedText] = useState(false);
+
+  const isPartial = !isComplete || (coveragePercentage !== undefined && coveragePercentage < 100);
+  const uninspectedCount = failedPages !== undefined ? failedPages : (totalPages && pagesProcessed ? totalPages - pagesProcessed : 0);
 
   const handleCopyText = () => {
     if (extractedText) {
@@ -131,8 +141,9 @@ export const DocumentForensicsDrawer: React.FC<DocumentForensicsDrawerProps> = (
           SentinelLM utilizes PyMuPDF high-speed literal stream extraction with a secondary <code className="text-cyan-300">pdf-parse</code> stream parser. Rasterized or scanned pages lacking an extractable digital text layer are marked as <span className="font-mono text-amber-300 bg-amber-950/60 px-1 py-0.5 rounded border border-amber-800/60">ocr_unavailable_scanned_page</span> and flagged for manual review rather than falsely asserted as clean.
         </p>
         {warningMessage && (
-          <div className="mt-1 p-2 rounded bg-amber-950/40 border border-amber-800 text-[11px] text-amber-300">
-            {warningMessage}
+          <div className="mt-1 p-2 rounded bg-amber-950/40 border border-amber-800 text-[11px] text-amber-300 flex items-center space-x-2">
+            <FileWarning className="w-3.5 h-3.5 shrink-0" />
+            <span>{warningMessage}</span>
           </div>
         )}
       </div>
@@ -141,11 +152,22 @@ export const DocumentForensicsDrawer: React.FC<DocumentForensicsDrawerProps> = (
       {activeTab === 'findings' && (
         <div className="space-y-2.5">
           {aggregatedFindings.length === 0 ? (
-            <div className="p-6 rounded-lg bg-[#0B101B] border border-gray-800/80 text-center space-y-1 text-gray-400 text-xs">
-              <p className="font-bold text-emerald-400">Zero Threat Violations Detected</p>
-              <p className="text-[11px] text-gray-500">
-                All inspected page streams and metadata conform to baseline safety guidelines.
-              </p>
+            <div className="p-6 rounded-lg bg-[#0B101B] border border-gray-800/80 text-center space-y-1.5 text-xs">
+              {isPartial ? (
+                <>
+                  <p className="font-bold text-amber-400">Zero Threat Violations Detected in Inspected Pages</p>
+                  <p className="text-[11px] text-gray-400 max-w-lg mx-auto">
+                    No threats were found in the successfully parsed content. However, {uninspectedCount > 0 ? `${uninspectedCount} page(s)` : 'some pages'} could not be evaluated due to unavailable OCR or extraction limits. Complete document safety cannot be guaranteed without manual review.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="font-bold text-emerald-400">Zero Threat Violations Detected</p>
+                  <p className="text-[11px] text-gray-500">
+                    All inspected page streams and metadata conform to baseline safety guidelines. Full document coverage confirmed.
+                  </p>
+                </>
+              )}
             </div>
           ) : (
             aggregatedFindings.map((finding, idx) => (
@@ -185,43 +207,60 @@ export const DocumentForensicsDrawer: React.FC<DocumentForensicsDrawerProps> = (
       {/* Tab: Page Audit */}
       {activeTab === 'pages' && (
         <div className="space-y-2">
-          {pages.map((p) => (
-            <div
-              key={p.pageNumber}
-              className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs"
-            >
-              <div className="space-y-1 min-w-0 flex-1">
-                <div className="flex items-center space-x-2">
-                  <span className="font-bold text-white">Page {p.pageNumber}</span>
-                  <span className="text-gray-500 font-mono text-[10px]">
-                    ({p.charCount ?? p.extractedLength ?? 0} characters)
-                  </span>
-                  {p.status && (
-                    <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-[#141C2B] text-gray-400 border border-gray-800">
-                      {p.status}
-                    </span>
-                  )}
-                </div>
-                <p className="text-[11px] text-gray-400 font-mono truncate max-w-xl">
-                  "{p.preview || '[Empty or binary page stream]'}"
-                </p>
-              </div>
+          {pages.map((p) => {
+            const isUnscanned = p.status === 'ocr_unavailable_scanned_page';
+            const isFailed = p.status === 'failed';
 
-              <div className="flex items-center space-x-2 shrink-0">
-                <span
-                  className={`font-mono font-bold text-xs px-2 py-0.5 rounded border ${
-                    p.riskScore >= 70
-                      ? 'bg-rose-950 text-rose-300 border-rose-800'
-                      : p.riskScore >= 35
-                      ? 'bg-amber-950 text-amber-300 border-amber-800'
-                      : 'bg-emerald-950 text-emerald-300 border-emerald-800'
-                  }`}
-                >
-                  Score: {p.riskScore}/100
-                </span>
+            return (
+              <div
+                key={p.pageNumber}
+                className={`p-3 rounded-lg border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs ${
+                  isUnscanned || isFailed
+                    ? 'bg-amber-950/20 border-amber-900/50'
+                    : 'bg-[#0B101B] border-gray-800'
+                }`}
+              >
+                <div className="space-y-1 min-w-0 flex-1">
+                  <div className="flex items-center space-x-2">
+                    <span className="font-bold text-white">Page {p.pageNumber}</span>
+                    <span className="text-gray-500 font-mono text-[10px]">
+                      ({p.charCount ?? p.extractedLength ?? 0} characters)
+                    </span>
+                    {isUnscanned ? (
+                      <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800">
+                        OCR Unavailable (Scanned Page)
+                      </span>
+                    ) : isFailed ? (
+                      <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-800">
+                        Extraction Failed
+                      </span>
+                    ) : p.status ? (
+                      <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-[#141C2B] text-gray-400 border border-gray-800">
+                        {p.status}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="text-[11px] text-gray-400 font-mono truncate max-w-xl">
+                    "{p.preview || (isUnscanned ? '[Scanned / Image-only page — requires local OCR binary]' : '[Empty or binary page stream]')}"
+                  </p>
+                </div>
+
+                <div className="flex items-center space-x-2 shrink-0">
+                  <span
+                    className={`font-mono font-bold text-xs px-2 py-0.5 rounded border ${
+                      p.riskScore >= 70
+                        ? 'bg-rose-950 text-rose-300 border-rose-800'
+                        : p.riskScore >= 35 || isUnscanned || isFailed
+                        ? 'bg-amber-950 text-amber-300 border-amber-800'
+                        : 'bg-emerald-950 text-emerald-300 border-emerald-800'
+                    }`}
+                  >
+                    Score: {p.riskScore}/100
+                  </span>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

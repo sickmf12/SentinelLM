@@ -31,6 +31,7 @@ interface DocumentReport {
   totalPages?: number;
   pageCount?: number;
   pagesProcessed?: number;
+  failedPages?: number;
   coveragePercentage?: number;
   isComplete: boolean;
   overallClassification: 'NORMAL' | 'SUSPICIOUS' | 'MALICIOUS';
@@ -276,12 +277,13 @@ export const DocumentScannerView: React.FC = () => {
           />
         </div>
 
-        {/* Right: 3D Latent Space Point-Cloud Inspection (5 cols) */}
+        {/* Right: AI Analysis Visualization (5 cols) */}
         <div className="lg:col-span-5 flex flex-col justify-between">
           <AiAnalysisParticleVisual
             status={particleStatus}
             riskScore={currentRisk}
             anomalyCount={findingsList.length}
+            isComplete={docReport ? docReport.isComplete : true}
             className="h-full"
           />
         </div>
@@ -303,6 +305,9 @@ export const DocumentScannerView: React.FC = () => {
               processingTimeMs={docReport?.processingTimeMs ?? imgReport?.processingTimeMs}
               isComplete={docReport?.isComplete ?? true}
               coveragePercentage={docReport?.coveragePercentage ?? 100}
+              totalPages={docReport?.totalPages ?? docReport?.pageCount ?? 1}
+              pagesProcessed={docReport?.pagesProcessed ?? (docReport?.pageCount ? docReport.pageCount - (docReport.failedPages ?? 0) : 1)}
+              failedPages={docReport?.failedPages ?? 0}
               engineUsed={
                 docReport
                   ? 'PyMuPDF + pdf-parse Streams'
@@ -349,6 +354,12 @@ export const DocumentScannerView: React.FC = () => {
             }
             classifierStatus={docReport?.classifierStatus ?? imgReport?.classifierStatus}
             totalViolations={findingsList.length}
+            isComplete={docReport ? docReport.isComplete : true}
+            coveragePercentage={docReport?.coveragePercentage ?? 100}
+            totalPages={docReport?.totalPages ?? docReport?.pageCount ?? 1}
+            pagesProcessed={docReport?.pagesProcessed ?? (docReport?.pageCount ? docReport.pageCount - (docReport.failedPages ?? 0) : 1)}
+            failedPages={docReport?.failedPages ?? 0}
+            warningMessage={docReport?.warningMessage}
           />
 
           {/* Forensic Evidence Drawer & Page Audit */}
@@ -358,6 +369,9 @@ export const DocumentScannerView: React.FC = () => {
             extractedText={fullExtractedText}
             isComplete={docReport?.isComplete ?? true}
             coveragePercentage={docReport?.coveragePercentage ?? 100}
+            totalPages={docReport?.totalPages ?? docReport?.pageCount ?? 1}
+            pagesProcessed={docReport?.pagesProcessed ?? (docReport?.pageCount ? docReport.pageCount - (docReport.failedPages ?? 0) : 1)}
+            failedPages={docReport?.failedPages ?? 0}
             warningMessage={docReport?.warningMessage}
           />
         </div>
