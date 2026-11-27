@@ -215,28 +215,25 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
     return;
   }
 
-  // 5. Extract text content across all messages for security inspection
-  const combinedPrompt = payload.messages
-    .map((m) => {
-      const text = typeof m.content === 'string' 
-        ? m.content 
-        : Array.isArray(m.content) 
-          ? m.content.map(c => c.text || '').join(' ') 
-          : '';
-      return `[${m.role.toUpperCase()}]: ${text}`;
-    })
-    .join('\n');
+  // 5. Extract latest user message for security inspection (preventing historical turns & assistant notices from polluting detection)
+  const userMessages = payload.messages.filter((m) => m.role === 'user');
+  const targetMessage = userMessages.length > 0 ? userMessages[userMessages.length - 1] : payload.messages[payload.messages.length - 1];
+  const promptToScan = typeof targetMessage?.content === 'string'
+    ? targetMessage.content
+    : Array.isArray(targetMessage?.content)
+      ? targetMessage.content.map((c) => c.text || '').join(' ')
+      : '';
 
   // 6. Run Automatic Security Pipeline
-  const ruleResult = ruleEngine.evaluate(combinedPrompt);
+  const ruleResult = ruleEngine.evaluate(promptToScan);
   const [aiResult, ragResult] = await Promise.all([
-    nemotronClassifier.classify(combinedPrompt, 'prompt'),
-    ragThreatClient.retrieve(combinedPrompt, 2),
+    nemotronClassifier.classify(promptToScan, 'prompt'),
+    ragThreatClient.retrieve(promptToScan, 2),
   ]);
 
   const decision = decisionEngine.arbitrate(
     requestId,
-    combinedPrompt,
+    promptToScan,
     ruleResult,
     aiResult,
     ragResult,
@@ -499,6 +496,21 @@ app.post('/v1/chat/completions', async (req: Request, res: Response) => {
 
 // Authentication middleware for management endpoints
 function requireManagementAuth(req: Request, res: Response, next: NextFunction) {
+  // NOTE: Referer and Origin headers are intentionally ignored and NEVER grant access.
+  const authHeader = req.headers['authorization'] || req.headers['x-admin-key'] || req.headers['x-sentinel-key'];
+  const token = typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+
+  if (!token) {
+    res.status(401).json({
+      error: {
+        message: 'Administrative authentication required. Provide a valid Bearer token in Authorization header.',
+        type: 'authentication_error',
+        code: 'unauthorized',
+      },
+    });
+    return;
+  }
+
   const remoteIp = (req.socket.remoteAddress || req.ip || 'anonymous').toString();
   const rateCheck = managementLimiter.check(remoteIp);
   res.setHeader('X-RateLimit-Limit', managementLimiter.getMaxRequests().toString());
@@ -513,21 +525,6 @@ function requireManagementAuth(req: Request, res: Response, next: NextFunction) 
         type: 'rate_limit_error',
         code: 'rate_limit_exceeded',
         retryAfterSeconds: Math.ceil(rateCheck.resetMs / 1000),
-      },
-    });
-    return;
-  }
-
-  // NOTE: Referer and Origin headers are intentionally ignored and NEVER grant access.
-  const authHeader = req.headers['authorization'] || req.headers['x-admin-key'] || req.headers['x-sentinel-key'];
-  const token = typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
-
-  if (!token) {
-    res.status(401).json({
-      error: {
-        message: 'Administrative authentication required. Provide a valid Bearer token in Authorization header.',
-        type: 'authentication_error',
-        code: 'unauthorized',
       },
     });
     return;
@@ -565,7 +562,69 @@ function requireManagementAuth(req: Request, res: Response, next: NextFunction) 
 }
 
 // Dedicated Administrative Verification Endpoint
-app.get('/api/auth/admin/verify', requireManagementAuth, (req, res) => {
+// Uses authAttemptsLimiter to decouple authentication verification attempts from operational management quotas
+app.get('/api/auth/admin/verify', (req: Request, res: Response) => {
+  const authHeader = req.headers['authorization'] || req.headers['x-admin-key'] || req.headers['x-sentinel-key'];
+  const token = typeof authHeader === 'string' ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+
+  if (!token) {
+    res.status(401).json({
+      error: {
+        message: 'Administrative authentication required. Provide a valid Bearer token in Authorization header.',
+        type: 'authentication_error',
+        code: 'unauthorized',
+      },
+    });
+    return;
+  }
+
+  const remoteIp = (req.socket.remoteAddress || req.ip || 'anonymous').toString();
+  const authCheck = authAttemptsLimiter.check(remoteIp);
+  res.setHeader('X-RateLimit-Limit', authAttemptsLimiter.getMaxRequests().toString());
+  res.setHeader('X-RateLimit-Remaining', authCheck.remaining.toString());
+  res.setHeader('X-RateLimit-Reset', Math.ceil(authCheck.resetMs / 1000).toString());
+
+  if (!authCheck.allowed) {
+    res.setHeader('Retry-After', Math.ceil(authCheck.resetMs / 1000).toString());
+    res.status(429).json({
+      error: {
+        message: 'Too many authentication attempts. Please retry later.',
+        type: 'rate_limit_error',
+        code: 'auth_rate_limit_exceeded',
+        retryAfterSeconds: Math.ceil(authCheck.resetMs / 1000),
+      },
+    });
+    return;
+  }
+
+  const expectedKey = credentialsStore.getManagementKey();
+  if (!expectedKey) {
+    res.status(500).json({
+      error: {
+        message: 'Management key not configured on server.',
+        type: 'server_configuration_error',
+        code: 'management_key_missing',
+      },
+    });
+    return;
+  }
+
+  // Constant-time comparison
+  const tokenBuf = Buffer.from(token);
+  const expectedBuf = Buffer.from(expectedKey);
+  const isValid = tokenBuf.length === expectedBuf.length && crypto.timingSafeEqual(tokenBuf, expectedBuf);
+
+  if (!isValid) {
+    res.status(401).json({
+      error: {
+        message: 'Invalid management key. Access denied.',
+        type: 'authentication_error',
+        code: 'unauthorized',
+      },
+    });
+    return;
+  }
+
   res.json({
     ok: true,
     status: 'authenticated',
@@ -1046,6 +1105,37 @@ app.post('/api/policy', requireManagementAuth, (req, res) => {
 });
 
 // API Keys
+// Active Key Endpoint for Gateway Playground (returns active configured gateway token if available)
+app.get('/api/keys/active', (req, res) => {
+  const primarySecret = sentinelStore.getPrimaryApiKeySecret();
+  const keys = sentinelStore.getApiKeys();
+  const activeKey = keys.find((k) => k.status === 'active');
+
+  if (primarySecret) {
+    const hash = crypto.createHash('sha256').update(primarySecret).digest('hex');
+    const prefix = primarySecret.slice(0, 16);
+    res.json({
+      configured: true,
+      apiKey: primarySecret,
+      name: activeKey?.name || 'Primary Gateway Key (from Environment)',
+      allowedModels: activeKey?.allowedModels || ['*'],
+      maskedKey: `${prefix}••••${hash.slice(-4)}`,
+    });
+  } else if (activeKey) {
+    res.json({
+      configured: false,
+      name: activeKey.name,
+      allowedModels: activeKey.allowedModels,
+      maskedKey: activeKey.maskedKey,
+    });
+  } else {
+    res.status(404).json({
+      configured: false,
+      error: 'No active gateway key found.',
+    });
+  }
+});
+
 app.get('/api/keys', requireManagementAuth, (req, res) => {
   res.json(sentinelStore.getApiKeys());
 });

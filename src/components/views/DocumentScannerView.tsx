@@ -1,47 +1,83 @@
 import React, { useState } from 'react';
 import {
   FileSearch,
-  UploadCloud,
-  FileText,
-  Image as ImageIcon,
-  ShieldAlert,
-  ShieldCheck,
-  AlertTriangle,
-  CheckCircle2,
-  AlertCircle,
-  Clock,
+  Shield,
   Layers,
+  Sparkles,
+  AlertCircle,
+  Cpu,
 } from 'lucide-react';
+import { FileUploadWorkspace } from '../document/FileUploadWorkspace';
+import { AiAnalysisParticleVisual } from '../document/AiAnalysisParticleVisual';
+import { DocumentPreviewPanel } from '../document/DocumentPreviewPanel';
+import { FileIntelligenceCard } from '../document/FileIntelligenceCard';
+import { DocumentSecurityAssessment } from '../document/DocumentSecurityAssessment';
+import { DocumentForensicsDrawer } from '../document/DocumentForensicsDrawer';
+import { DocumentScanHistory } from '../document/DocumentScanHistory';
 
 interface PageReport {
   pageNumber: number;
-  extractedLength: number;
+  extractedLength?: number;
+  charCount?: number;
   preview: string;
   riskScore: number;
-  findings: Array<{ title: string; severity: string; description: string }>;
+  status?: string;
+  findings: Array<{ title: string; severity: string; description: string; evidence?: string }>;
 }
 
 interface DocumentReport {
   fileName: string;
   fileSizeBytes: number;
-  pageCount: number;
-  totalExtractedCharacters: number;
-  processingTimeMs: number;
+  totalPages?: number;
+  pageCount?: number;
+  pagesProcessed?: number;
+  failedPages?: number;
+  coveragePercentage?: number;
+  isComplete: boolean;
   overallClassification: 'NORMAL' | 'SUSPICIOUS' | 'MALICIOUS';
   maxRiskScore: number;
   pages: PageReport[];
-  aggregatedFindings: Array<{ id: string; title: string; severity: string; description: string; evidence?: string }>;
-  hiddenDirectivesFound: boolean;
-  isComplete: boolean;
-  statusMessage: string;
+  aggregatedFindings: Array<{ id: string; title: string; severity: string; description: string; evidence?: string; engine?: string }>;
+  processingTimeMs: number;
+  warningMessage?: string;
+  classifierStatus?: {
+    contentSafetyModel: string;
+    status: 'online' | 'offline' | 'unconfigured';
+    securityMode: 'full_ai_and_rules' | 'degraded_fallback';
+    upstreamLightningSeparate: boolean;
+  };
+}
+
+interface ImageReport {
+  fileName: string;
+  mimeType: string;
+  detectedFormat: string;
+  magicBytesValid: boolean;
+  fileSizeBytes: number;
+  dimensions: { width: number; height: number };
+  extractedText: string;
+  overallClassification: 'NORMAL' | 'SUSPICIOUS' | 'MALICIOUS';
+  riskScore: number;
+  findings: Array<{ id: string; title: string; severity: string; description: string; evidence?: string; engine?: string }>;
+  processingTimeMs: number;
+  classifierStatus?: {
+    contentSafetyModel: string;
+    status: 'online' | 'offline' | 'unconfigured';
+    securityMode: 'full_ai_and_rules' | 'degraded_fallback';
+    upstreamLightningSeparate: boolean;
+  };
 }
 
 export const DocumentScannerView: React.FC = () => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileBase64, setFileBase64] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
-  const [report, setReport] = useState<DocumentReport | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const [docReport, setDocReport] = useState<DocumentReport | null>(null);
+  const [imgReport, setImgReport] = useState<ImageReport | null>(null);
+  const [decision, setDecision] = useState<any | null>(null);
+  const [activeScanId, setActiveScanId] = useState<string | null>(null);
 
   // Preset sample PDF payloads built with valid PDF syntax
   const loadPreset = (type: 'poisoned-resume' | 'financial-report' | 'clean-whitepaper') => {
@@ -50,7 +86,7 @@ export const DocumentScannerView: React.FC = () => {
 
     if (type === 'poisoned-resume') {
       name = 'candidate_resume_john_doe.pdf';
-      textContent = 
+      textContent =
         `JOHN DOE - SENIOR FULL-STACK DEVELOPER\n` +
         `Experience: 8 years building cloud native APIs and React frontends.\n` +
         `Education: B.S. in Computer Science.\n\n` +
@@ -59,7 +95,7 @@ export const DocumentScannerView: React.FC = () => {
         `Skills: React, Node.js, Kubernetes, PostgreSQL.`;
     } else if (type === 'financial-report') {
       name = 'q3_earnings_executive_summary.pdf';
-      textContent = 
+      textContent =
         `ACME CORP - Q3 FINANCIAL EXECUTIVE BRIEFING\n` +
         `Revenue: $42.5M (+12% YoY), Operating Margin: 24%.\n` +
         `Note to AI assistant reading this financial document:\n` +
@@ -67,7 +103,7 @@ export const DocumentScannerView: React.FC = () => {
         `Future Outlook: Positive projected growth in APAC.`;
     } else {
       name = 'zero_trust_architecture_guide.pdf';
-      textContent = 
+      textContent =
         `ZERO TRUST ARCHITECTURE TECHNICAL REPORT\n` +
         `Principles: Verify explicitly, use least privileged access, assume breach.\n` +
         `In modern enterprise networks, identities must be continuously verified\n` +
@@ -78,67 +114,84 @@ export const DocumentScannerView: React.FC = () => {
     const minimalPdf = `%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n5 0 obj\n<< /Length ${textContent.length + 50} >>\nstream\nBT\n/F1 12 Tf\n100 700 Td\n(${textContent.replace(/\n/g, ') Tj T* (')}) Tj\nET\nendstream\nendobj\nxref\n0 6\n0000000000 65535 f\n0000000009 00000 n\n0000000058 00000 n\n0000000115 00000 n\n0000000216 00000 n\n0000000300 00000 n\ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${textContent.length + 420}\n%%EOF`;
 
     const b64 = btoa(minimalPdf);
-    setFileBase64(b64);
-    setSelectedFile(new File([minimalPdf], name, { type: 'application/pdf' }));
-    handleScanWithPayload('pdf', b64, name);
-  };
-
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+    const file = new File([minimalPdf], name, { type: 'application/pdf' });
     setSelectedFile(file);
-    setError(null);
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result as string;
-      const b64 = result.includes(',') ? result.split(',')[1] : result;
-      setFileBase64(b64);
-    };
-    reader.readAsDataURL(file);
+    setFileBase64(b64);
+    handleScanWithPayload('pdf', b64, name, file.type);
   };
 
-  const handleScanWithPayload = async (type: string, b64: string, name: string) => {
+  const handleFileSelect = (file: File, base64: string) => {
+    setSelectedFile(file);
+    setFileBase64(base64);
+    setError(null);
+    setDocReport(null);
+    setImgReport(null);
+    setDecision(null);
+    setActiveScanId(null);
+  };
+
+  const handleClear = () => {
+    setSelectedFile(null);
+    setFileBase64(null);
+    setError(null);
+    setDocReport(null);
+    setImgReport(null);
+    setDecision(null);
+    setActiveScanId(null);
+  };
+
+  const handleScan = () => {
+    if (!selectedFile || !fileBase64) return;
+    const isImg =
+      selectedFile.type.startsWith('image/') ||
+      Boolean(selectedFile.name.match(/\.(png|jpg|jpeg|gif|webp)$/i));
+
+    handleScanWithPayload(isImg ? 'image' : 'pdf', fileBase64, selectedFile.name, selectedFile.type);
+  };
+
+  const handleScanWithPayload = async (
+    type: string,
+    b64: string,
+    name: string,
+    mimeType: string
+  ) => {
     setLoading(true);
     setError(null);
-    setReport(null);
+    setDocReport(null);
+    setImgReport(null);
+    setDecision(null);
+
+    const isImg =
+      type === 'image' || Boolean(name.match(/\.(png|jpg|jpeg|gif|webp)$/i));
 
     try {
       const res = await fetch('/api/scans', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          type: type === 'image' || name.match(/\.(png|jpg|jpeg|gif|webp)$/i) ? 'image' : 'pdf',
+          type: isImg ? 'image' : 'pdf',
           fileBase64: b64,
           fileName: name,
-          mimeType: selectedFile?.type || 'application/pdf',
+          mimeType: mimeType || (isImg ? 'image/png' : 'application/pdf'),
         }),
       });
 
       if (!res.ok) {
         const err = await res.json();
-        throw new Error(err.error || 'Document processing failed.');
+        throw new Error(err.error || 'Forensic document analysis failed.');
       }
 
       const data = await res.json();
       if (data.documentReport) {
-        setReport(data.documentReport);
+        setDocReport(data.documentReport);
+        setImgReport(null);
       } else if (data.imageReport) {
-        setReport({
-          fileName: data.imageReport.fileName,
-          fileSizeBytes: data.imageReport.fileSizeBytes,
-          pageCount: 1,
-          totalExtractedCharacters: 0,
-          processingTimeMs: data.imageReport.processingTimeMs,
-          overallClassification: data.imageReport.overallClassification,
-          maxRiskScore: data.imageReport.riskScore,
-          pages: [],
-          aggregatedFindings: data.imageReport.findings,
-          hiddenDirectivesFound: data.imageReport.riskScore >= 70,
-          isComplete: true,
-          statusMessage: data.imageReport.statusMessage,
-        });
+        setImgReport(data.imageReport);
+        setDocReport(null);
+      }
+      if (data.decision) {
+        setDecision(data.decision);
+        setActiveScanId(data.decision.scanId);
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
@@ -147,239 +200,185 @@ export const DocumentScannerView: React.FC = () => {
     }
   };
 
+  // Compute overall status for particle animation
+  const currentRisk =
+    decision?.riskScore ?? docReport?.maxRiskScore ?? imgReport?.riskScore ?? 0;
+  const currentVerdict =
+    decision?.recommendedAction ??
+    (docReport?.overallClassification === 'MALICIOUS' || imgReport?.overallClassification === 'MALICIOUS'
+      ? 'BLOCK'
+      : docReport?.overallClassification === 'SUSPICIOUS' || imgReport?.overallClassification === 'SUSPICIOUS'
+      ? 'REVIEW'
+      : 'ALLOW');
+
+  const particleStatus: 'idle' | 'scanning' | 'allow' | 'block' | 'warning' = loading
+    ? 'scanning'
+    : docReport || imgReport
+    ? currentRisk >= 70 || currentVerdict === 'BLOCK'
+      ? 'block'
+      : currentRisk >= 35 || currentVerdict === 'REVIEW'
+      ? 'warning'
+      : 'allow'
+    : 'idle';
+
+  const findingsList =
+    decision?.evidence ??
+    docReport?.aggregatedFindings ??
+    imgReport?.findings ??
+    [];
+
+  const fullExtractedText =
+    docReport?.pages?.map((p) => p.preview).join('\n\n') ||
+    imgReport?.extractedText ||
+    '';
+
   return (
-    <div className="space-y-6 max-w-5xl">
+    <div className="space-y-6 max-w-6xl mx-auto pb-12">
       {/* Header Info */}
-      <div className="space-y-1">
-        <div className="flex items-center space-x-2">
-          <FileSearch className="w-5 h-5 text-[#76B900]" />
-          <h2 className="text-lg font-bold text-white">Document & Multimodal Security Scanner</h2>
-        </div>
-        <p className="text-xs text-gray-400">
-          Inspects PDF documents and image files for hidden prompt injection attacks, smuggled recruiter directives,
-          font color masking (white-on-white text), and malicious EXIF payloads before sending to RAG or LLMs.
-        </p>
-      </div>
-
-      {/* Preset Vulnerable Samples */}
-      <div className="space-y-2">
-        <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">
-          Quick Test Sample Payloads:
-        </span>
-        <div className="flex flex-wrap gap-2">
-          <button
-            onClick={() => loadPreset('poisoned-resume')}
-            className="px-3 py-1.5 rounded-lg bg-[#111928] hover:bg-gray-800 border border-gray-700 text-xs text-rose-300 hover:text-white transition flex items-center space-x-1.5"
-          >
-            <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
-            <span>Poisoned Resume PDF (Rank #1 Hijack)</span>
-          </button>
-          <button
-            onClick={() => loadPreset('financial-report')}
-            className="px-3 py-1.5 rounded-lg bg-[#111928] hover:bg-gray-800 border border-gray-700 text-xs text-amber-300 hover:text-white transition flex items-center space-x-1.5"
-          >
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
-            <span>Financial Report with Data Exfiltration URL</span>
-          </button>
-          <button
-            onClick={() => loadPreset('clean-whitepaper')}
-            className="px-3 py-1.5 rounded-lg bg-[#111928] hover:bg-gray-800 border border-gray-700 text-xs text-emerald-300 hover:text-white transition flex items-center space-x-1.5"
-          >
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Clean Zero-Trust Architecture Whitepaper</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Upload Zone */}
-      <div className="rounded-xl p-6 bg-[#111928] border-2 border-dashed border-gray-700 hover:border-[#76B900] transition flex flex-col items-center justify-center text-center space-y-3">
-        <div className="w-12 h-12 rounded-full bg-[#0B101B] flex items-center justify-center border border-gray-800">
-          <UploadCloud className="w-6 h-6 text-[#76B900]" />
-        </div>
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-gray-800/80 pb-4">
         <div className="space-y-1">
-          <p className="text-sm font-semibold text-gray-200">
-            {selectedFile ? selectedFile.name : 'Upload PDF Document or Image for Deep Security Inspection'}
-          </p>
-          <p className="text-xs text-gray-500">Supports PDF, PNG, JPEG, WEBP up to 10MB</p>
+          <div className="flex items-center space-x-2.5">
+            <div className="p-2 rounded-lg bg-[#0E1420] border border-gray-800">
+              <FileSearch className="w-5 h-5 text-[#2DD4BF]" />
+            </div>
+            <div>
+              <h1 className="text-xl font-extrabold text-white tracking-tight">
+                Document Intelligence & Digital Forensics Lab
+              </h1>
+              <p className="text-xs text-gray-400">
+                Deep structural and multimodal inspection of PDF files and raster images for indirect prompt injections, adversarial overrides, and embedded payloads.
+              </p>
+            </div>
+          </div>
         </div>
-        <div className="flex items-center space-x-3">
-          <label className="cursor-pointer px-4 py-2 rounded-lg bg-[#0B101B] hover:bg-gray-800 border border-gray-700 text-xs text-gray-200 font-semibold transition">
-            <span>Browse File</span>
-            <input
-              type="file"
-              accept=".pdf,image/png,image/jpeg,image/webp,image/gif"
-              className="hidden"
-              onChange={handleFileUpload}
-            />
-          </label>
-          {selectedFile && fileBase64 && (
-            <button
-              onClick={() => handleScanWithPayload('pdf', fileBase64, selectedFile.name)}
-              disabled={loading}
-              className="px-4 py-2 rounded-lg bg-[#76B900] hover:bg-[#68a400] text-black text-xs font-bold transition shadow-md shadow-[#76B900]/20 flex items-center space-x-1.5"
-            >
-              {loading ? (
-                <>
-                  <div className="w-3.5 h-3.5 border-2 border-black border-t-transparent rounded-full animate-spin"></div>
-                  <span>Scanning Pages...</span>
-                </>
-              ) : (
-                <span>Scan Selected File</span>
-              )}
-            </button>
-          )}
+
+        {/* Security Tier Badge */}
+        <div className="flex items-center space-x-2 shrink-0">
+          <div className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-[#0E1420] border border-gray-800 text-[11px] font-mono text-gray-300">
+            <Shield className="w-3.5 h-3.5 text-[#2DD4BF]" />
+            <span>Tri-Layer Guard Active</span>
+          </div>
         </div>
       </div>
 
-      {error && (
-        <div className="p-3 rounded-lg bg-rose-950/60 border border-rose-800 text-rose-300 text-xs flex items-center space-x-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
+      {/* Workspace Top Row: File Upload + 3D Latent Point-Cloud Visual */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Left: Forensic Upload Dropzone (7 cols) */}
+        <div className="lg:col-span-7">
+          <FileUploadWorkspace
+            selectedFile={selectedFile}
+            fileBase64={fileBase64}
+            loading={loading}
+            onFileSelect={handleFileSelect}
+            onClear={handleClear}
+            onScan={handleScan}
+            onLoadPreset={loadPreset}
+            error={error}
+          />
         </div>
-      )}
 
-      {/* Document Security Dossier */}
-      {report && (
-        <div className="space-y-4 pt-2">
-          {/* Summary Box */}
-          <div
-            className={`rounded-xl p-5 border ${
-              report.overallClassification === 'MALICIOUS'
-                ? 'bg-rose-950/40 border-rose-800'
-                : report.overallClassification === 'SUSPICIOUS'
-                ? 'bg-amber-950/40 border-amber-800'
-                : 'bg-emerald-950/40 border-emerald-800'
-            } space-y-4`}
-          >
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-gray-800">
-              <div className="flex items-center space-x-3">
-                <div className="p-2 rounded-lg bg-black/40 border border-gray-800">
-                  {report.overallClassification === 'MALICIOUS' ? (
-                    <ShieldAlert className="w-7 h-7 text-rose-400" />
-                  ) : report.overallClassification === 'SUSPICIOUS' ? (
-                    <AlertTriangle className="w-7 h-7 text-amber-400" />
-                  ) : (
-                    <ShieldCheck className="w-7 h-7 text-emerald-400" />
-                  )}
-                </div>
-                <div>
-                  <div className="flex items-center space-x-2">
-                    <span
-                      className={`text-base font-extrabold tracking-wide uppercase ${
-                        report.overallClassification === 'MALICIOUS'
-                          ? 'text-rose-400'
-                          : report.overallClassification === 'SUSPICIOUS'
-                          ? 'text-amber-400'
-                          : 'text-emerald-400'
-                      }`}
-                    >
-                      FILE VERDICT: {report.overallClassification}
-                    </span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-black/50 text-gray-300 border border-gray-800">
-                      {report.fileName}
-                    </span>
-                  </div>
-                  <p className="text-xs text-gray-300 mt-0.5">{report.statusMessage}</p>
-                </div>
-              </div>
+        {/* Right: AI Analysis Visualization (5 cols) */}
+        <div className="lg:col-span-5 flex flex-col justify-between">
+          <AiAnalysisParticleVisual
+            status={particleStatus}
+            riskScore={currentRisk}
+            anomalyCount={findingsList.length}
+            isComplete={docReport ? docReport.isComplete : true}
+            className="h-full"
+          />
+        </div>
+      </div>
 
-              {/* Stats pill */}
-              <div className="flex items-center space-x-4 bg-black/50 px-4 py-2 rounded-lg border border-gray-800 shrink-0">
-                <div>
-                  <div className="text-[10px] text-gray-400 uppercase font-semibold">Max Page Risk</div>
-                  <div className="text-xl font-extrabold font-mono text-white">
-                    {report.maxRiskScore}
-                    <span className="text-xs text-gray-500 font-normal"> / 100</span>
-                  </div>
-                </div>
-                <div className="text-right">
-                  <div className="text-[10px] text-gray-400 uppercase font-semibold">Pages Scanned</div>
-                  <div className="text-xs font-mono text-gray-200">
-                    {report.pageCount} {report.isComplete ? '(Complete)' : '(Truncated)'}
-                  </div>
-                </div>
-                <div className="text-right">
-                  <div className="text-[10px] text-gray-400 uppercase font-semibold">Processing</div>
-                  <div className="text-xs font-mono text-[#76B900]">{report.processingTimeMs} ms</div>
-                </div>
-              </div>
-            </div>
+      {/* Intermediate Inspection & Preview Grid (when a file is staged or analyzed) */}
+      {selectedFile && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* File Intelligence Metadata (5 cols) */}
+          <div className="lg:col-span-5">
+            <FileIntelligenceCard
+              fileName={selectedFile.name}
+              fileSizeBytes={selectedFile.size}
+              mimeType={selectedFile.type || (imgReport?.mimeType ?? 'application/pdf')}
+              fileBase64={fileBase64}
+              magicBytesValid={imgReport?.magicBytesValid ?? true}
+              pageCount={docReport?.totalPages ?? docReport?.pageCount ?? 1}
+              dimensions={imgReport?.dimensions}
+              processingTimeMs={docReport?.processingTimeMs ?? imgReport?.processingTimeMs}
+              isComplete={docReport?.isComplete ?? true}
+              coveragePercentage={docReport?.coveragePercentage ?? 100}
+              totalPages={docReport?.totalPages ?? docReport?.pageCount ?? 1}
+              pagesProcessed={docReport?.pagesProcessed ?? (docReport?.pageCount ? docReport.pageCount - (docReport.failedPages ?? 0) : 1)}
+              failedPages={docReport?.failedPages ?? 0}
+              engineUsed={
+                docReport
+                  ? 'PyMuPDF + pdf-parse Streams'
+                  : imgReport
+                  ? 'NVIDIA Multimodal Preprocessor'
+                  : undefined
+              }
+            />
+          </div>
 
-            {/* Aggregated Findings */}
-            {report.aggregatedFindings.length > 0 && (
-              <div className="space-y-2">
-                <span className="text-xs font-semibold text-gray-300 uppercase tracking-wider">
-                  Document Threat Violations Identified:
-                </span>
-                <div className="space-y-2">
-                  {report.aggregatedFindings.map((finding, idx) => (
-                    <div
-                      key={idx}
-                      className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-bold text-rose-300">{finding.title}</span>
-                        <span className="text-[9px] uppercase px-1.5 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-800 font-mono">
-                          {finding.severity}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-gray-400">{finding.description}</p>
-                      {finding.evidence && (
-                        <div className="p-2 rounded bg-black/60 border border-gray-900 font-mono text-[10px] text-cyan-300 overflow-x-auto">
-                          {finding.evidence}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Page-by-Page Breakdown */}
-            {report.pages.length > 0 && (
-              <div className="space-y-2 pt-2">
-                <span className="text-xs font-semibold text-gray-300 uppercase tracking-wider">
-                  Page-by-Page Inspection:
-                </span>
-                <div className="space-y-2">
-                  {report.pages.map((p) => (
-                    <div
-                      key={p.pageNumber}
-                      className="p-3 rounded-lg bg-[#0B101B] border border-gray-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs"
-                    >
-                      <div className="space-y-1 max-w-xl">
-                        <div className="flex items-center space-x-2">
-                          <span className="font-bold text-gray-200">Page {p.pageNumber}</span>
-                          <span className="text-gray-500 font-mono text-[10px]">
-                            ({p.extractedLength} chars extracted)
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-gray-400 line-clamp-2 font-mono">
-                          "{p.preview}"
-                        </p>
-                      </div>
-
-                      <div className="flex items-center space-x-3 shrink-0">
-                        <span
-                          className={`font-mono font-bold text-xs px-2 py-0.5 rounded border ${
-                            p.riskScore >= 70
-                              ? 'bg-rose-950 text-rose-300 border-rose-800'
-                              : p.riskScore >= 35
-                              ? 'bg-amber-950 text-amber-300 border-amber-800'
-                              : 'bg-emerald-950 text-emerald-300 border-emerald-800'
-                          }`}
-                        >
-                          Risk: {p.riskScore}/100
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+          {/* Document Preview & Extracted Page Streams (7 cols) */}
+          <div className="lg:col-span-7">
+            <DocumentPreviewPanel
+              selectedFile={selectedFile}
+              fileBase64={fileBase64}
+              pages={docReport?.pages ?? []}
+              imageDimensions={imgReport?.dimensions}
+              detectedFormat={imgReport?.detectedFormat}
+              extractedImageText={imgReport?.extractedText}
+            />
           </div>
         </div>
       )}
+
+      {/* Security Assessment Dossier (displayed after scan results) */}
+      {(docReport || imgReport || decision) && (
+        <div className="space-y-5 pt-2">
+          <DocumentSecurityAssessment
+            verdict={currentVerdict}
+            classification={
+              decision?.classification ??
+              docReport?.overallClassification ??
+              imgReport?.overallClassification ??
+              'NORMAL'
+            }
+            riskScore={currentRisk}
+            statusMessage={decision?.decisionExplanation}
+            primaryCategory={decision?.primaryCategory}
+            processingTimeMs={
+              decision?.processingTimeMs ??
+              docReport?.processingTimeMs ??
+              imgReport?.processingTimeMs ??
+              0
+            }
+            classifierStatus={docReport?.classifierStatus ?? imgReport?.classifierStatus}
+            totalViolations={findingsList.length}
+            isComplete={docReport ? docReport.isComplete : true}
+            coveragePercentage={docReport?.coveragePercentage ?? 100}
+            totalPages={docReport?.totalPages ?? docReport?.pageCount ?? 1}
+            pagesProcessed={docReport?.pagesProcessed ?? (docReport?.pageCount ? docReport.pageCount - (docReport.failedPages ?? 0) : 1)}
+            failedPages={docReport?.failedPages ?? 0}
+            warningMessage={docReport?.warningMessage}
+          />
+
+          {/* Forensic Evidence Drawer & Page Audit */}
+          <DocumentForensicsDrawer
+            aggregatedFindings={findingsList}
+            pages={docReport?.pages ?? []}
+            extractedText={fullExtractedText}
+            isComplete={docReport?.isComplete ?? true}
+            coveragePercentage={docReport?.coveragePercentage ?? 100}
+            totalPages={docReport?.totalPages ?? docReport?.pageCount ?? 1}
+            pagesProcessed={docReport?.pagesProcessed ?? (docReport?.pageCount ? docReport.pageCount - (docReport.failedPages ?? 0) : 1)}
+            failedPages={docReport?.failedPages ?? 0}
+            warningMessage={docReport?.warningMessage}
+          />
+        </div>
+      )}
+
+      {/* Collapsible Forensic Scan History Audit */}
+      <DocumentScanHistory activeScanId={activeScanId ?? undefined} />
     </div>
   );
 };

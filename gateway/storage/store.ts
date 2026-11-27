@@ -140,6 +140,58 @@ export class SentinelStore {
 
   private initStorage() {
     this.loadApiKeysFromDisk();
+    this.syncPrimaryGatewayKey();
+  }
+
+  public syncPrimaryGatewayKey(): void {
+    const envKey = process.env.SENTINEL_GATEWAY_API_KEY;
+    if (envKey && envKey.trim() && !envKey.includes('sentinel_sk_dev_live_gateway_key')) {
+      const clean = envKey.trim();
+      const hash = sha256(clean);
+      const prefix = clean.slice(0, 16);
+      const masked = `${prefix}••••${hash.slice(-4)}`;
+
+      // Check if this key already exists by hash
+      const existingIdx = this.apiKeys.findIndex((k) => k.keyHash === hash);
+      if (existingIdx >= 0) {
+        this.apiKeys[existingIdx].status = 'active';
+        this.apiKeys[existingIdx].allowedModels = ['*'];
+        this.apiKeys[existingIdx].maskedKey = masked;
+        if (existingIdx > 0) {
+          const [primary] = this.apiKeys.splice(existingIdx, 1);
+          this.apiKeys.unshift(primary);
+        }
+      } else {
+        const oldPrimaryIdx = this.apiKeys.findIndex(
+          (k) => k.id === 'key-env-primary' || k.id === 'key-live-primary'
+        );
+        const primaryKey: ClientApiKey = {
+          id: 'key-env-primary',
+          name: 'Primary Gateway Key (from Environment)',
+          keyPrefix: prefix,
+          keyHash: hash,
+          maskedKey: masked,
+          allowedModels: ['*'],
+          createdAt: new Date().toISOString(),
+          lastUsedAt: new Date().toISOString(),
+          status: 'active',
+        };
+        if (oldPrimaryIdx >= 0) {
+          this.apiKeys[oldPrimaryIdx] = primaryKey;
+        } else {
+          this.apiKeys.unshift(primaryKey);
+        }
+      }
+      this.persistApiKeysToDisk();
+    }
+  }
+
+  public getPrimaryApiKeySecret(): string | null {
+    const envKey = process.env.SENTINEL_GATEWAY_API_KEY;
+    if (envKey && envKey.trim() && !envKey.includes('sentinel_sk_dev_live_gateway_key')) {
+      return envKey.trim();
+    }
+    return null;
   }
 
   private loadApiKeysFromDisk() {
@@ -152,6 +204,7 @@ export class SentinelStore {
             ...k,
             maskedKey: `${k.keyPrefix || 'sentinel_sk_'}••••${(k.keyHash || '').slice(-4)}`,
           }));
+          this.syncPrimaryGatewayKey();
           // Ensure it's encrypted on disk
           if (!raw.includes('"cipher": "aes-256-gcm"')) {
             this.persistApiKeysToDisk();
@@ -482,8 +535,8 @@ export class SentinelStore {
           isMasterKey: true,
           key: {
             id: 'key-gateway-env',
-            name: 'Gateway Master Key',
-            keyPrefix: 'sentinel_sk_live_',
+            name: 'Primary Gateway Key',
+            keyPrefix: envKey.trim().slice(0, 16),
             keyHash: providedHash,
             allowedModels: ['*'],
             createdAt: new Date(0).toISOString(),

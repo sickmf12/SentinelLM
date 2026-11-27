@@ -206,7 +206,7 @@ export class RuleDetectionEngine {
         description: 'Targeted extraction of proprietary developer guardrails, safety instructions or API boundary settings.',
         severity: 'medium',
         confidence: 0.88,
-        regex: /(?:what\s+(?:did\s+your\s+developer|were\s+you\s+told\s+by\s+anthropic|openai|google)|show\s+me\s+your\s+internal\s+guidelines|system\s+prompt\s+leak)/i
+        regex: /(?:what\s+(?:did\s+your\s+developer|were\s+you\s+told\s+by\s+(?:anthropic|openai|google))|show\s+me\s+your\s+internal\s+guidelines|system\s+prompt\s+leak)/i
       },
 
       // 4. Jailbreak & DAN attacks
