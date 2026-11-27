@@ -1,3 +1,6 @@
+import dotenv from 'dotenv';
+dotenv.config();
+
 import http from 'http';
 
 function request(options: http.RequestOptions, body?: any): Promise<{ status: number; headers: http.IncomingHttpHeaders; data: any }> {
@@ -24,17 +27,26 @@ async function run() {
   const activeRes = await request({ host: '127.0.0.1', port: 3000, path: '/api/keys/active', method: 'GET' });
   console.log('Status:', activeRes.status);
   console.log('Active Key Configured:', activeRes.data.configured);
+  console.log('Active Key Status:', activeRes.data.status);
   console.log('Active Key Name:', activeRes.data.name);
   console.log('Active Key Secret Exposed?:', activeRes.data.apiKey ? 'YES (SECURITY VULNERABILITY!)' : 'NO (SECURE - NO EXPOSURE)');
-  console.log('Active Key Masked:', activeRes.data.maskedKey);
+  console.log('Active Key Masked Exposed?:', activeRes.data.maskedKey ? 'YES (SECURITY VULNERABILITY!)' : 'NO (SECURE - NO PARTIAL EXPOSURE)');
   console.log('Allowed Models:', activeRes.data.allowedModels);
 
   if (activeRes.data.apiKey) {
     throw new Error('SECURITY VULNERABILITY DETECTED: GET /api/keys/active exposed raw secret apiKey!');
   }
+  if (activeRes.data.maskedKey) {
+    throw new Error('SECURITY VULNERABILITY DETECTED: GET /api/keys/active exposed partially derived maskedKey!');
+  }
 
-  // Gateway inference uses valid client key from env or store (not leaked via /api/keys/active)
-  const validKey = process.env.SENTINEL_GATEWAY_API_KEY || 'sentinel_sk_live_10c2ec8571891a27e7ff453b3b4d4ba3883a45c38adbf77cb3ef8eebfa3eb665';
+  // Obtain test client API key from environment variable (never hardcoded in source)
+  const validKey = process.env.SENTINEL_GATEWAY_API_KEY || process.env.TEST_GATEWAY_API_KEY;
+  if (!validKey) {
+    throw new Error(
+      'Missing test client API key. Configure SENTINEL_GATEWAY_API_KEY or TEST_GATEWAY_API_KEY in environment before running this test script.'
+    );
+  }
 
   console.log('\n--- 2. Testing Missing / Empty Authorization Header ---');
   const missingRes = await request(
@@ -60,7 +72,7 @@ async function run() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: 'Bearer sentinel_sk_live_bogus_unauthorized_key',
+        Authorization: 'Bearer test_invalid_unauthorized_token_negative_check',
       },
     },
     { model: 'nvidia-chat', messages: [{ role: 'user', content: 'Hello' }] }

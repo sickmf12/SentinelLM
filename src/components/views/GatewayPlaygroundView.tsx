@@ -36,7 +36,7 @@ export const GatewayPlaygroundView: React.FC = () => {
   const [activeKeyInfo, setActiveKeyInfo] = useState<{
     name: string;
     allowedModels: string[];
-    maskedKey: string;
+    maskedKey?: string;
   } | null>(null);
 
   useEffect(() => {
@@ -48,7 +48,6 @@ export const GatewayPlaygroundView: React.FC = () => {
           setActiveKeyInfo({
             name: data.name || 'Primary Gateway Key',
             allowedModels: data.allowedModels || ['*'],
-            maskedKey: data.maskedKey || '',
           });
         }
       })

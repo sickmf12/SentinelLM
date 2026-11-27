@@ -40,7 +40,7 @@ interface RequestBuilderPanelProps {
   activeKeyInfo?: {
     name: string;
     allowedModels: string[];
-    maskedKey: string;
+    maskedKey?: string;
   } | null;
 }
 
