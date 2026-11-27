@@ -1,556 +1,544 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
-  History,
   ShieldAlert,
-  ShieldCheck,
-  Search,
-  RefreshCw,
-  Clock,
-  Layers,
-  Activity,
-  Database,
+  History,
   Radio,
+  Activity,
+  Layers,
+  Lock,
 } from 'lucide-react';
-import { adminFetch } from '../../services/adminAuth.ts';
+import { adminFetch, isManagementAuthenticated } from '../../services/adminAuth.ts';
+import { AuditTelemetryHeader } from '../audit-telemetry/AuditTelemetryHeader';
+import { OperationsOverviewCards } from '../audit-telemetry/OperationsOverviewCards';
+import {
+  SecurityEventExplorer,
+  SecurityEventRecord,
+} from '../audit-telemetry/SecurityEventExplorer';
+import {
+  AuditTrailTable,
+  AuditLogRecord,
+} from '../audit-telemetry/AuditTrailTable';
+import {
+  GatewayTelemetryTable,
+  GatewayRequestRecord,
+} from '../audit-telemetry/GatewayTelemetryTable';
+import {
+  SystemHealthHistoryTable,
+  HealthSnapshotRecord,
+} from '../audit-telemetry/SystemHealthHistoryTable';
+import { InvestigationWorkspaceDrawer } from '../audit-telemetry/InvestigationWorkspaceDrawer';
+import { AdminAuthLockGate } from '../audit-telemetry/AdminAuthLockGate';
 
-type AuditViewTab = 'audit' | 'gateway_requests' | 'health_history';
-
-interface AuditLog {
-  id: string;
-  requestId: string;
-  timestamp: string;
-  modelAlias: string;
-  httpMethod: string;
-  path: string;
-  statusCode: number;
-  securityVerdict: 'ALLOW' | 'BLOCK' | 'REVIEW';
-  totalLatencyMs: number;
-  gatewayLatencyMs: number;
-  upstreamLatencyMs?: number;
-  inputTokens?: number;
-  outputTokens?: number;
-}
-
-interface GatewayRequestItem {
-  id: string;
-  requestId: string;
-  timestamp: string;
-  model: string;
-  requestStatus: string;
-  latencyMs: number;
-  gatewayLatencyMs: number;
-  upstreamLatencyMs: number;
-  ragUsage: boolean;
-  ragBackend?: string;
-  ragMatchesCount: number;
-  ragHighestSimilarity: number | string;
-  finalDecision: string;
-  statusCode: number;
-}
-
-interface HealthSnapshotItem {
-  id: string;
-  timestamp: string;
-  overallStatus: string;
-  postgresStatus: string;
-  chromadbStatus: string;
-  ragServiceStatus: string;
-  latencyMs: number;
-}
+type SocViewTab = 'events' | 'audit_trail' | 'gateway_requests' | 'system_health';
 
 export const AuditLogsView: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<AuditViewTab>('audit');
-  const [logs, setLogs] = useState<AuditLog[]>([]);
-  const [gatewayRequests, setGatewayRequests] = useState<GatewayRequestItem[]>([]);
-  const [healthHistory, setHealthHistory] = useState<HealthSnapshotItem[]>([]);
-  const [filter, setFilter] = useState<string>('all');
-  const [search, setSearch] = useState<string>('');
-  const [loading, setLoading] = useState<boolean>(true);
-  const [selectedLog, setSelectedLog] = useState<AuditLog | null>(null);
+  const [activeTab, setActiveTab] = useState<SocViewTab>('events');
+  const [isAdminAuth, setIsAdminAuth] = useState<boolean>(isManagementAuthenticated());
 
-  const fetchAllData = async () => {
-    setLoading(true);
+  // Global Health and Overview Stats (Always accessible)
+  const [stats, setStats] = useState<any>(null);
+  const [health, setHealth] = useState<any>(null);
+
+  // TAB 1: Security Events (Table B)
+  const [securityEvents, setSecurityEvents] = useState<SecurityEventRecord[]>([]);
+  const [secTotal, setSecTotal] = useState<number>(0);
+  const [secOffset, setSecOffset] = useState<number>(0);
+  const [secLimit] = useState<number>(25);
+  const [secSeverity, setSecSeverity] = useState<string>('all');
+  const [secDecision, setSecDecision] = useState<string>('all');
+  const [secCategory, setSecCategory] = useState<string>('all');
+  const [secSearch, setSecSearch] = useState<string>('');
+  const [secLoading, setSecLoading] = useState<boolean>(false);
+
+  // TAB 2: Audit Logs (Table D)
+  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [auditTotal, setAuditTotal] = useState<number>(0);
+  const [auditOffset, setAuditOffset] = useState<number>(0);
+  const [auditLimit] = useState<number>(25);
+  const [auditAction, setAuditAction] = useState<string>('all');
+  const [auditActor, setAuditActor] = useState<string>('all');
+  const [auditSearch, setAuditSearch] = useState<string>('');
+  const [auditLoading, setAuditLoading] = useState<boolean>(false);
+
+  // TAB 3: Gateway Requests (Table C)
+  const [gatewayRequests, setGatewayRequests] = useState<GatewayRequestRecord[]>([]);
+  const [gwTotal, setGwTotal] = useState<number>(0);
+  const [gwOffset, setGwOffset] = useState<number>(0);
+  const [gwLimit] = useState<number>(25);
+  const [gwDecision, setGwDecision] = useState<string>('all');
+  const [gwSearch, setGwSearch] = useState<string>('');
+  const [gwLoading, setGwLoading] = useState<boolean>(false);
+
+  // TAB 4: System Health History (Table E)
+  const [healthHistory, setHealthHistory] = useState<HealthSnapshotRecord[]>([]);
+  const [healthTotal, setHealthTotal] = useState<number>(0);
+  const [healthLoading, setHealthLoading] = useState<boolean>(false);
+
+  // Investigation Workspace Drawer State
+  const [inspectedEvent, setInspectedEvent] = useState<SecurityEventRecord | null>(null);
+  const [associatedGwReq, setAssociatedGwReq] = useState<any | null>(null);
+  const [associatedAudit, setAssociatedAudit] = useState<any | null>(null);
+
+  // Track auth changes
+  useEffect(() => {
+    const handleAuth = () => setIsAdminAuth(true);
+    const handleUnauth = () => setIsAdminAuth(false);
+
+    window.addEventListener('sentinel-admin-authorized', handleAuth);
+    window.addEventListener('sentinel-admin-unauthorized', handleUnauth);
+
+    return () => {
+      window.removeEventListener('sentinel-admin-authorized', handleAuth);
+      window.removeEventListener('sentinel-admin-unauthorized', handleUnauth);
+    };
+  }, []);
+
+  // Fetch Public Stats & Health
+  const fetchOverviewTelemetry = useCallback(async () => {
     try {
-      const [auditRes, gwRes, hhRes] = await Promise.all([
-        adminFetch('/api/audit-logs?limit=50'),
-        adminFetch('/api/gateway-requests?limit=50'),
-        adminFetch('/api/system-health/history?limit=50'),
+      const [statsRes, healthRes] = await Promise.all([
+        fetch('/api/stats'),
+        fetch('/api/health'),
       ]);
-
-      if (auditRes.ok) {
-        const data = await auditRes.json();
-        const rawItems = Array.isArray(data) ? data : (data.items || []);
-        const mapped: AuditLog[] = rawItems.map((item: any) => ({
-          id: item.id,
-          requestId: item.request_id || item.requestId || 'req-unknown',
-          timestamp: item.timestamp || item.created_at || new Date().toISOString(),
-          modelAlias: item.model_alias || item.modelAlias || item.model || 'nvidia-chat',
-          httpMethod: item.http_method || item.httpMethod || 'POST',
-          path: item.path || '/v1/chat/completions',
-          statusCode: item.status_code !== undefined ? item.status_code : item.statusCode,
-          securityVerdict: item.security_verdict || item.securityVerdict || 'ALLOW',
-          totalLatencyMs: item.total_latency_ms !== undefined ? item.total_latency_ms : item.totalLatencyMs,
-          gatewayLatencyMs: item.gateway_latency_ms !== undefined ? item.gateway_latency_ms : item.gatewayLatencyMs,
-          upstreamLatencyMs: item.upstream_latency_ms !== undefined ? item.upstream_latency_ms : item.upstreamLatencyMs,
-          inputTokens: item.input_tokens !== undefined ? item.input_tokens : item.inputTokens,
-          outputTokens: item.output_tokens !== undefined ? item.output_tokens : item.outputTokens,
-        }));
-        setLogs(mapped);
+      if (statsRes.ok) {
+        const s = await statsRes.json();
+        setStats(s);
       }
-
-      if (gwRes.ok) {
-        const gwData = await gwRes.json();
-        const gwRaw = Array.isArray(gwData) ? gwData : (gwData.items || []);
-        const gwMapped: GatewayRequestItem[] = gwRaw.map((item: any) => ({
-          id: item.id,
-          requestId: item.request_id || item.requestId || 'req-unknown',
-          timestamp: item.timestamp || item.created_at || new Date().toISOString(),
-          model: item.model || 'nvidia-chat',
-          requestStatus: item.request_status || item.requestStatus || 'success',
-          latencyMs: item.latency_ms !== undefined ? item.latency_ms : item.latencyMs,
-          gatewayLatencyMs: item.gateway_latency_ms !== undefined ? item.gateway_latency_ms : item.gatewayLatencyMs,
-          upstreamLatencyMs: item.upstream_latency_ms !== undefined ? item.upstream_latency_ms : item.upstreamLatencyMs,
-          ragUsage: item.rag_usage !== undefined ? Boolean(item.rag_usage) : Boolean(item.ragUsage),
-          ragBackend: item.rag_backend || item.ragBackend,
-          ragMatchesCount: item.rag_matches_count !== undefined ? item.rag_matches_count : item.ragMatchesCount,
-          ragHighestSimilarity: item.rag_highest_similarity !== undefined ? item.rag_highest_similarity : item.ragHighestSimilarity,
-          finalDecision: item.final_decision || item.finalDecision || 'ALLOW',
-          statusCode: item.status_code !== undefined ? item.status_code : item.statusCode,
-        }));
-        setGatewayRequests(gwMapped);
+      if (healthRes.ok) {
+        const h = await healthRes.json();
+        setHealth(h);
       }
+    } catch {
+      // ignore
+    }
+  }, []);
 
-      if (hhRes.ok) {
-        const hhData = await hhRes.json();
-        const hhRaw = Array.isArray(hhData) ? hhData : (hhData.items || []);
-        const hhMapped: HealthSnapshotItem[] = hhRaw.map((item: any) => ({
-          id: item.id,
-          timestamp: item.timestamp || item.created_at || new Date().toISOString(),
-          overallStatus: item.overall_status || item.overallStatus || 'healthy',
-          postgresStatus: item.postgres_status || item.postgresStatus || 'connected',
-          chromadbStatus: item.chromadb_status || item.chromadbStatus || 'online',
-          ragServiceStatus: item.rag_service_status || item.ragServiceStatus || 'online',
-          latencyMs: item.latency_ms !== undefined ? item.latency_ms : item.latencyMs,
-        }));
-        setHealthHistory(hhMapped);
+  // Fetch Security Events (Table B)
+  const fetchSecurityEvents = useCallback(async () => {
+    if (!isManagementAuthenticated()) return;
+    setSecLoading(true);
+    try {
+      const params = new URLSearchParams();
+      params.set('limit', secLimit.toString());
+      params.set('offset', secOffset.toString());
+      if (secSeverity !== 'all') params.set('severity', secSeverity);
+      if (secDecision !== 'all') params.set('decision', secDecision);
+      if (secCategory !== 'all') params.set('category', secCategory);
+
+      const res = await adminFetch(`/api/security-events?${params.toString()}`);
+      if (res.ok) {
+        const data = await res.json();
+        let items = Array.isArray(data) ? data : (data.items || []);
+        const total = typeof data.total === 'number' ? data.total : items.length;
+
+        // Apply client-side search if text filter is present
+        if (secSearch.trim()) {
+          const q = secSearch.toLowerCase();
+          items = items.filter(
+            (ev: any) =>
+              ev.id?.toLowerCase().includes(q) ||
+              ev.request_id?.toLowerCase().includes(q) ||
+              ev.requestId?.toLowerCase().includes(q) ||
+              ev.title?.toLowerCase().includes(q) ||
+              ev.description?.toLowerCase().includes(q) ||
+              ev.threat_category?.toLowerCase().includes(q) ||
+              ev.threatCategory?.toLowerCase().includes(q)
+          );
+        }
+
+        setSecurityEvents(items);
+        setSecTotal(total);
+      } else if (res.status === 401) {
+        setIsAdminAuth(false);
       }
     } catch {
       // ignore
     } finally {
-      setLoading(false);
+      setSecLoading(false);
+    }
+  }, [secLimit, secOffset, secSeverity, secDecision, secCategory, secSearch]);
+
+  // Fetch Audit Logs (Table D)
+  const fetchAuditLogs = useCallback(async () => {
+    if (!isManagementAuthenticated()) return;
+    setAuditLoading(true);
+    try {
+      const params = new URLSearchParams();
+      params.set('limit', auditLimit.toString());
+      params.set('offset', auditOffset.toString());
+      if (auditAction !== 'all') params.set('action', auditAction);
+      if (auditActor !== 'all') params.set('actor', auditActor);
+
+      const res = await adminFetch(`/api/audit-logs?${params.toString()}`);
+      if (res.ok) {
+        const data = await res.json();
+        let items = Array.isArray(data) ? data : (data.items || []);
+        const total = typeof data.total === 'number' ? data.total : items.length;
+
+        if (auditSearch.trim()) {
+          const q = auditSearch.toLowerCase();
+          items = items.filter(
+            (log: any) =>
+              log.id?.toLowerCase().includes(q) ||
+              log.action?.toLowerCase().includes(q) ||
+              log.actor?.toLowerCase().includes(q) ||
+              log.path?.toLowerCase().includes(q) ||
+              log.request_id?.toLowerCase().includes(q)
+          );
+        }
+
+        setAuditLogs(items);
+        setAuditTotal(total);
+      } else if (res.status === 401) {
+        setIsAdminAuth(false);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setAuditLoading(false);
+    }
+  }, [auditLimit, auditOffset, auditAction, auditActor, auditSearch]);
+
+  // Fetch Gateway Requests (Table C)
+  const fetchGatewayRequests = useCallback(async () => {
+    if (!isManagementAuthenticated()) return;
+    setGwLoading(true);
+    try {
+      const params = new URLSearchParams();
+      params.set('limit', gwLimit.toString());
+      params.set('offset', gwOffset.toString());
+      if (gwDecision !== 'all') params.set('decision', gwDecision);
+
+      const res = await adminFetch(`/api/gateway-requests?${params.toString()}`);
+      if (res.ok) {
+        const data = await res.json();
+        let items = Array.isArray(data) ? data : (data.items || []);
+        const total = typeof data.total === 'number' ? data.total : items.length;
+
+        if (gwSearch.trim()) {
+          const q = gwSearch.toLowerCase();
+          items = items.filter(
+            (r: any) =>
+              r.id?.toLowerCase().includes(q) ||
+              r.request_id?.toLowerCase().includes(q) ||
+              r.requestId?.toLowerCase().includes(q) ||
+              r.model?.toLowerCase().includes(q) ||
+              r.request_status?.toLowerCase().includes(q)
+          );
+        }
+
+        setGatewayRequests(items);
+        setGwTotal(total);
+      } else if (res.status === 401) {
+        setIsAdminAuth(false);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setGwLoading(false);
+    }
+  }, [gwLimit, gwOffset, gwDecision, gwSearch]);
+
+  // Fetch System Health History (Table E)
+  const fetchHealthHistory = useCallback(async () => {
+    if (!isManagementAuthenticated()) return;
+    setHealthLoading(true);
+    try {
+      const res = await adminFetch('/api/system-health/history?limit=50');
+      if (res.ok) {
+        const data = await res.json();
+        const items = Array.isArray(data) ? data : (data.items || []);
+        setHealthHistory(items);
+        setHealthTotal(data.total || items.length);
+      } else if (res.status === 401) {
+        setIsAdminAuth(false);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setHealthLoading(false);
+    }
+  }, []);
+
+  // Initial Data Load
+  useEffect(() => {
+    fetchOverviewTelemetry();
+    if (isAdminAuth) {
+      fetchSecurityEvents();
+      fetchAuditLogs();
+      fetchGatewayRequests();
+      fetchHealthHistory();
+    }
+  }, [isAdminAuth, fetchOverviewTelemetry, fetchSecurityEvents, fetchAuditLogs, fetchGatewayRequests, fetchHealthHistory]);
+
+  // Handle Event Inspection from Security Events or Audit Logs
+  const handleInspectSecurityEvent = (ev: SecurityEventRecord) => {
+    setInspectedEvent(ev);
+    const reqId = ev.request_id || ev.requestId;
+
+    // Search correlated gateway request
+    if (reqId) {
+      const matchedGw = gatewayRequests.find(
+        (g) => g.requestId === reqId || g.request_id === reqId
+      );
+      setAssociatedGwReq(matchedGw || null);
+
+      const matchedAudit = auditLogs.find(
+        (a) => a.requestId === reqId || a.request_id === reqId
+      );
+      setAssociatedAudit(matchedAudit || null);
+    } else {
+      setAssociatedGwReq(null);
+      setAssociatedAudit(null);
     }
   };
 
-  useEffect(() => {
-    fetchAllData();
-  }, []);
+  const handleInspectAuditLog = (log: AuditLogRecord) => {
+    // Map AuditLogRecord to SecurityEventRecord for forensic view
+    const mappedEvent: SecurityEventRecord = {
+      id: log.id,
+      requestId: log.request_id || log.requestId,
+      timestamp: log.created_at || log.createdAt || log.timestamp || new Date().toISOString(),
+      title: `Audit Action: ${log.action}`,
+      description: log.details || `Administrative HTTP ${log.http_method || log.httpMethod || 'POST'} ${log.path || '/v1/chat/completions'} executed by actor ${log.actor}.`,
+      severity: (log.security_verdict || log.securityVerdict) === 'BLOCK' ? 'high' : 'info',
+      decision: log.security_verdict || log.securityVerdict || 'ALLOW',
+      threatCategory: log.action,
+      detectionSource: 'audit_trail',
+      modelUsed: log.model_alias || log.modelAlias || 'nvidia-chat',
+      riskScore: (log.security_verdict || log.securityVerdict) === 'BLOCK' ? 85 : 10,
+    };
+    handleInspectSecurityEvent(mappedEvent);
+  };
 
-  const filteredLogs = logs.filter((log) => {
-    if (filter === 'blocked' && log.securityVerdict !== 'BLOCK') return false;
-    if (filter === 'allowed' && log.securityVerdict !== 'ALLOW') return false;
-    if (filter === 'review' && log.securityVerdict !== 'REVIEW') return false;
-    if (search && !log.requestId.toLowerCase().includes(search.toLowerCase()) && !log.modelAlias.toLowerCase().includes(search.toLowerCase())) {
-      return false;
-    }
-    return true;
-  });
-
-  const filteredRequests = gatewayRequests.filter((r) => {
-    if (filter === 'blocked' && r.finalDecision !== 'BLOCK') return false;
-    if (filter === 'allowed' && r.finalDecision !== 'ALLOW') return false;
-    if (filter === 'review' && r.finalDecision !== 'REVIEW') return false;
-    if (search && !r.requestId.toLowerCase().includes(search.toLowerCase()) && !r.model.toLowerCase().includes(search.toLowerCase())) {
-      return false;
-    }
-    return true;
-  });
+  const handleInspectGatewayRequest = (req: GatewayRequestRecord) => {
+    const mappedEvent: SecurityEventRecord = {
+      id: req.id,
+      requestId: req.request_id || req.requestId,
+      timestamp: req.timestamp,
+      title: `Gateway Request: ${req.model} (${req.final_decision || req.finalDecision})`,
+      description: `Inference completion request processed with ${req.rag_matches_count ?? req.ragMatchesCount ?? 0} RAG matches and ${req.gateway_latency_ms ?? req.gatewayLatencyMs ?? 18}ms gateway latency.`,
+      severity: (req.final_decision || req.finalDecision) === 'BLOCK' ? 'high' : 'info',
+      decision: (req.final_decision || req.finalDecision) as any,
+      threatCategory: 'gateway_traffic',
+      detectionSource: 'gateway_pipeline',
+      modelUsed: req.model,
+      riskScore: (req.final_decision || req.finalDecision) === 'BLOCK' ? 80 : 15,
+    };
+    handleInspectSecurityEvent(mappedEvent);
+  };
 
   return (
-    <div className="space-y-6 max-w-5xl">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center space-x-2">
-            <History className="w-5 h-5 text-[#76B900]" />
-            <h2 className="text-lg font-bold text-white">Security Audit & Persistence History</h2>
-          </div>
-          <p className="text-xs text-gray-400">
-            Real PostgreSQL relational data: Table C (Gateway Requests), Table D (Audit Trail), and Table E (Health Snapshots).
-          </p>
-        </div>
-        <button
-          onClick={fetchAllData}
-          disabled={loading}
-          className="flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-[#111928] hover:bg-gray-800 border border-gray-700 text-xs text-gray-300 transition shrink-0"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh Data</span>
-        </button>
-      </div>
+    <div className="space-y-6 max-w-7xl mx-auto pb-12">
+      {/* Header with Relational Status & Clearance */}
+      <AuditTelemetryHeader
+        totalEvents={secTotal}
+        totalAuditLogs={auditTotal}
+        totalGatewayRequests={gwTotal}
+        dbStatus={health?.database?.status || 'disconnected'}
+        isDbConfigured={health?.database?.isConfigured ?? true}
+        isAdminAuthenticated={isAdminAuth}
+        loading={secLoading || auditLoading || gwLoading}
+        onRefresh={() => {
+          fetchOverviewTelemetry();
+          if (isAdminAuth) {
+            fetchSecurityEvents();
+            fetchAuditLogs();
+            fetchGatewayRequests();
+            fetchHealthHistory();
+          }
+        }}
+      />
 
-      {/* View Tabs */}
-      <div className="flex items-center space-x-2 border-b border-gray-800 pb-3">
+      {/* Operations Overview Cards (Always Live) */}
+      <OperationsOverviewCards
+        stats={stats}
+        health={health}
+        totalSecEvents={secTotal}
+      />
+
+      {/* Primary Section Tabs */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-gray-800 pb-3">
+        {/* Tab 1: Security Event Explorer */}
         <button
-          onClick={() => setActiveTab('audit')}
-          className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-            activeTab === 'audit'
-              ? 'bg-[#76B900] text-black shadow-sm'
-              : 'bg-[#111928] text-gray-400 hover:text-white border border-gray-800'
+          onClick={() => setActiveTab('events')}
+          className={`flex items-center space-x-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
+            activeTab === 'events'
+              ? 'bg-[#2DD4BF]/15 text-[#2DD4BF] border border-[#2DD4BF]/30 shadow-sm'
+              : 'bg-[#0E1420] text-gray-400 hover:text-white border border-gray-800/80'
           }`}
         >
-          <History className="w-3.5 h-3.5" />
-          <span>Table D: Audit Logs ({logs.length})</span>
+          <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
+          <span>Security Event Explorer</span>
+          {isAdminAuth && secTotal > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-rose-950/80 text-rose-300 font-mono border border-rose-800/60">
+              {secTotal}
+            </span>
+          )}
         </button>
 
+        {/* Tab 2: Administrative Audit Trail */}
+        <button
+          onClick={() => setActiveTab('audit_trail')}
+          className={`flex items-center space-x-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
+            activeTab === 'audit_trail'
+              ? 'bg-[#2DD4BF]/15 text-[#2DD4BF] border border-[#2DD4BF]/30 shadow-sm'
+              : 'bg-[#0E1420] text-gray-400 hover:text-white border border-gray-800/80'
+          }`}
+        >
+          <History className="w-3.5 h-3.5 text-indigo-400" />
+          <span>Administrative Audit Trail (Table D)</span>
+          {isAdminAuth && auditTotal > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-indigo-950/80 text-indigo-300 font-mono border border-indigo-800/60">
+              {auditTotal}
+            </span>
+          )}
+        </button>
+
+        {/* Tab 3: Gateway Request Telemetry */}
         <button
           onClick={() => setActiveTab('gateway_requests')}
-          className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+          className={`flex items-center space-x-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
             activeTab === 'gateway_requests'
-              ? 'bg-[#76B900] text-black shadow-sm'
-              : 'bg-[#111928] text-gray-400 hover:text-white border border-gray-800'
+              ? 'bg-[#2DD4BF]/15 text-[#2DD4BF] border border-[#2DD4BF]/30 shadow-sm'
+              : 'bg-[#0E1420] text-gray-400 hover:text-white border border-gray-800/80'
           }`}
         >
-          <Radio className="w-3.5 h-3.5" />
-          <span>Table C: Gateway Requests ({gatewayRequests.length})</span>
+          <Radio className="w-3.5 h-3.5 text-[#14F195]" />
+          <span>Gateway Request Telemetry (Table C)</span>
+          {isAdminAuth && gwTotal > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-950/80 text-emerald-300 font-mono border border-emerald-800/60">
+              {gwTotal}
+            </span>
+          )}
         </button>
 
+        {/* Tab 4: System Health History */}
         <button
-          onClick={() => setActiveTab('health_history')}
-          className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-            activeTab === 'health_history'
-              ? 'bg-[#76B900] text-black shadow-sm'
-              : 'bg-[#111928] text-gray-400 hover:text-white border border-gray-800'
+          onClick={() => setActiveTab('system_health')}
+          className={`flex items-center space-x-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
+            activeTab === 'system_health'
+              ? 'bg-[#2DD4BF]/15 text-[#2DD4BF] border border-[#2DD4BF]/30 shadow-sm'
+              : 'bg-[#0E1420] text-gray-400 hover:text-white border border-gray-800/80'
           }`}
         >
-          <Activity className="w-3.5 h-3.5" />
-          <span>Table E: System Health ({healthHistory.length})</span>
+          <Activity className="w-3.5 h-3.5 text-cyan-400" />
+          <span>System Health Snapshots (Table E)</span>
+          {isAdminAuth && healthHistory.length > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-cyan-950/80 text-cyan-300 font-mono border border-cyan-800/60">
+              {healthHistory.length}
+            </span>
+          )}
         </button>
       </div>
 
-      {/* TAB 1: Audit Logs (Table D) */}
-      {activeTab === 'audit' && (
-        <div className="space-y-4">
-          {/* Filters */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-            <div className="relative flex-1 max-w-sm">
-              <Search className="w-4 h-4 text-gray-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter by Request ID or Model..."
-                className="w-full bg-[#111928] border border-gray-700 rounded-lg pl-9 pr-3 py-2 text-xs text-white placeholder-gray-500 focus:border-[#76B900] focus:outline-none font-mono"
-              />
-            </div>
+      {/* Main Investigation Workspace Area */}
+      {!isAdminAuth ? (
+        <AdminAuthLockGate
+          onUnlockSuccess={() => {
+            setIsAdminAuth(true);
+            fetchSecurityEvents();
+            fetchAuditLogs();
+            fetchGatewayRequests();
+            fetchHealthHistory();
+          }}
+        />
+      ) : (
+        <>
+          {/* TAB 1: Security Event Explorer */}
+          {activeTab === 'events' && (
+            <SecurityEventExplorer
+              events={securityEvents}
+              total={secTotal}
+              limit={secLimit}
+              offset={secOffset}
+              onPageChange={setSecOffset}
+              severityFilter={secSeverity}
+              onSeverityFilterChange={(sev) => {
+                setSecSeverity(sev);
+                setSecOffset(0);
+              }}
+              decisionFilter={secDecision}
+              onDecisionFilterChange={(dec) => {
+                setSecDecision(dec);
+                setSecOffset(0);
+              }}
+              categoryFilter={secCategory}
+              onCategoryFilterChange={(cat) => {
+                setSecCategory(cat);
+                setSecOffset(0);
+              }}
+              search={secSearch}
+              onSearchChange={setSecSearch}
+              onInspectEvent={handleInspectSecurityEvent}
+              loading={secLoading}
+            />
+          )}
 
-            <div className="flex items-center space-x-2">
-              {['all', 'blocked', 'allowed', 'review'].map((f) => (
-                <button
-                  key={f}
-                  onClick={() => setFilter(f)}
-                  className={`px-3 py-1.5 rounded-lg text-xs capitalize transition ${
-                    filter === f
-                      ? 'bg-[#76B900] text-black font-bold'
-                      : 'bg-[#111928] text-gray-400 hover:text-white border border-gray-800'
-                  }`}
-                >
-                  {f}
-                </button>
-              ))}
-            </div>
-          </div>
+          {/* TAB 2: Administrative Audit Trail */}
+          {activeTab === 'audit_trail' && (
+            <AuditTrailTable
+              logs={auditLogs}
+              total={auditTotal}
+              limit={auditLimit}
+              offset={auditOffset}
+              onPageChange={setAuditOffset}
+              actionFilter={auditAction}
+              onActionFilterChange={(act) => {
+                setAuditAction(act);
+                setAuditOffset(0);
+              }}
+              actorFilter={auditActor}
+              onActorFilterChange={(act) => {
+                setAuditActor(act);
+                setAuditOffset(0);
+              }}
+              search={auditSearch}
+              onSearchChange={setAuditSearch}
+              onInspectLog={handleInspectAuditLog}
+              loading={auditLoading}
+            />
+          )}
 
-          {/* Audit Log Table */}
-          <div className="rounded-xl bg-[#111928] border border-gray-800 overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-gray-800 text-gray-400 bg-black/30">
-                    <th className="py-3 px-4 font-semibold">Timestamp</th>
-                    <th className="py-3 px-4 font-semibold">Request ID</th>
-                    <th className="py-3 px-4 font-semibold">Model Alias</th>
-                    <th className="py-3 px-4 font-semibold">Security Verdict</th>
-                    <th className="py-3 px-4 font-semibold">HTTP Status</th>
-                    <th className="py-3 px-4 font-semibold">GW Latency</th>
-                    <th className="py-3 px-4 font-semibold">Total Latency</th>
-                    <th className="py-3 px-4 font-semibold text-right">Details</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-800/60 font-mono">
-                  {filteredLogs.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} className="py-8 text-center text-gray-500 font-sans">
-                        No matching audit records found.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredLogs.map((log) => {
-                      const isBlocked = log.securityVerdict === 'BLOCK';
-                      const isAllowed = log.securityVerdict === 'ALLOW';
+          {/* TAB 3: Gateway Request Telemetry */}
+          {activeTab === 'gateway_requests' && (
+            <GatewayTelemetryTable
+              requests={gatewayRequests}
+              total={gwTotal}
+              limit={gwLimit}
+              offset={gwOffset}
+              onPageChange={setGwOffset}
+              decisionFilter={gwDecision}
+              onDecisionFilterChange={(dec) => {
+                setGwDecision(dec);
+                setGwOffset(0);
+              }}
+              search={gwSearch}
+              onSearchChange={setGwSearch}
+              onInspectRequest={handleInspectGatewayRequest}
+              loading={gwLoading}
+            />
+          )}
 
-                      return (
-                        <tr
-                          key={log.id}
-                          onClick={() => setSelectedLog(log)}
-                          className="hover:bg-black/30 cursor-pointer transition"
-                        >
-                          <td className="py-3 px-4 text-gray-400 text-[11px]">
-                            {new Date(log.timestamp).toLocaleTimeString()}
-                          </td>
-                          <td className="py-3 px-4 text-cyan-300 font-bold">{log.requestId}</td>
-                          <td className="py-3 px-4 text-gray-300 font-sans">{log.modelAlias}</td>
-                          <td className="py-3 px-4">
-                            <span
-                              className={`text-[10px] px-2 py-0.5 rounded font-bold uppercase ${
-                                isBlocked
-                                  ? 'bg-rose-950 text-rose-300 border border-rose-800'
-                                  : isAllowed
-                                  ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                                  : 'bg-amber-950 text-amber-300 border border-amber-800'
-                              }`}
-                            >
-                              {log.securityVerdict}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span
-                              className={`text-xs ${
-                                log.statusCode === 200
-                                  ? 'text-emerald-400'
-                                  : log.statusCode === 403
-                                  ? 'text-rose-400'
-                                  : 'text-gray-400'
-                              }`}
-                            >
-                              {log.statusCode}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4 text-[#76B900]">{log.gatewayLatencyMs}ms</td>
-                          <td className="py-3 px-4 text-gray-400">{log.totalLatencyMs}ms</td>
-                          <td className="py-3 px-4 text-right">
-                            <span className="text-[#76B900] hover:underline text-[11px] font-sans">
-                              Inspect &rarr;
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
+          {/* TAB 4: System Health History */}
+          {activeTab === 'system_health' && (
+            <SystemHealthHistoryTable
+              history={healthHistory}
+              total={healthTotal}
+              loading={healthLoading}
+              onRefresh={fetchHealthHistory}
+            />
+          )}
+        </>
       )}
 
-      {/* TAB 2: Gateway Request Logs (Table C) */}
-      {activeTab === 'gateway_requests' && (
-        <div className="space-y-4">
-          <div className="rounded-xl bg-[#111928] border border-gray-800 overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-gray-800 text-gray-400 bg-black/30">
-                    <th className="py-3 px-4 font-semibold">Timestamp</th>
-                    <th className="py-3 px-4 font-semibold">Request ID</th>
-                    <th className="py-3 px-4 font-semibold">Model Target</th>
-                    <th className="py-3 px-4 font-semibold">Final Decision</th>
-                    <th className="py-3 px-4 font-semibold">Status</th>
-                    <th className="py-3 px-4 font-semibold">RAG Intel</th>
-                    <th className="py-3 px-4 font-semibold">GW Latency</th>
-                    <th className="py-3 px-4 font-semibold">Upstream</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-800/60 font-mono">
-                  {filteredRequests.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} className="py-8 text-center text-gray-500 font-sans">
-                        No gateway request logs recorded yet.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredRequests.map((req) => (
-                      <tr key={req.id} className="hover:bg-black/30 transition">
-                        <td className="py-3 px-4 text-gray-400 text-[11px]">
-                          {new Date(req.timestamp).toLocaleTimeString()}
-                        </td>
-                        <td className="py-3 px-4 text-cyan-300 font-bold">{req.requestId}</td>
-                        <td className="py-3 px-4 text-gray-300 font-sans">{req.model}</td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`text-[10px] px-2 py-0.5 rounded font-bold uppercase ${
-                              req.finalDecision === 'BLOCK'
-                                ? 'bg-rose-950 text-rose-300 border border-rose-800'
-                                : req.finalDecision === 'ALLOW'
-                                ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                                : 'bg-amber-950 text-amber-300 border border-amber-800'
-                            }`}
-                          >
-                            {req.finalDecision}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span className={req.statusCode === 200 ? 'text-emerald-400' : 'text-rose-400'}>
-                            {req.requestStatus} ({req.statusCode})
-                          </span>
-                        </td>
-                        <td className="py-3 px-4">
-                          {req.ragUsage ? (
-                            <span className="text-cyan-400 text-[10px] bg-cyan-950/80 px-1.5 py-0.5 rounded border border-cyan-800">
-                              {req.ragMatchesCount} match (sim: {typeof req.ragHighestSimilarity === 'number' ? req.ragHighestSimilarity.toFixed(2) : req.ragHighestSimilarity})
-                            </span>
-                          ) : (
-                            <span className="text-gray-500 text-[10px]">None</span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-[#76B900]">{req.gatewayLatencyMs}ms</td>
-                        <td className="py-3 px-4 text-gray-400">{req.upstreamLatencyMs}ms</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 3: System Health History (Table E) */}
-      {activeTab === 'health_history' && (
-        <div className="space-y-4">
-          <div className="rounded-xl bg-[#111928] border border-gray-800 overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-gray-800 text-gray-400 bg-black/30">
-                    <th className="py-3 px-4 font-semibold">Snapshot Time</th>
-                    <th className="py-3 px-4 font-semibold">Snapshot ID</th>
-                    <th className="py-3 px-4 font-semibold">Overall</th>
-                    <th className="py-3 px-4 font-semibold">PostgreSQL</th>
-                    <th className="py-3 px-4 font-semibold">ChromaDB</th>
-                    <th className="py-3 px-4 font-semibold">RAG FastAPI</th>
-                    <th className="py-3 px-4 font-semibold text-right">Inference Probe Latency</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-800/60 font-mono">
-                  {healthHistory.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-8 text-center text-gray-500 font-sans">
-                        No health history snapshots recorded yet.
-                      </td>
-                    </tr>
-                  ) : (
-                    healthHistory.map((snap) => (
-                      <tr key={snap.id} className="hover:bg-black/30 transition">
-                        <td className="py-3 px-4 text-gray-400 text-[11px]">
-                          {new Date(snap.timestamp).toLocaleTimeString()}
-                        </td>
-                        <td className="py-3 px-4 text-gray-400 font-mono text-[10px]">{snap.id}</td>
-                        <td className="py-3 px-4">
-                          <span className="text-emerald-400 bg-emerald-950/80 px-2 py-0.5 rounded text-[10px] border border-emerald-800 font-bold uppercase">
-                            {snap.overallStatus}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span className={snap.postgresStatus === 'connected' ? 'text-indigo-400' : 'text-amber-400'}>
-                            {snap.postgresStatus}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span className={snap.chromadbStatus === 'online' ? 'text-cyan-400' : 'text-amber-400'}>
-                            {snap.chromadbStatus}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span className={snap.ragServiceStatus === 'online' ? 'text-cyan-400' : 'text-amber-400'}>
-                            {snap.ragServiceStatus}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-right text-[#76B900] font-bold">
-                          {snap.latencyMs}ms
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Detail Modal / Drawer */}
-      {selectedLog && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-          <div className="bg-[#111928] border border-gray-700 rounded-xl p-6 max-w-lg w-full space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between pb-3 border-b border-gray-800">
-              <div className="flex items-center space-x-2">
-                {selectedLog.securityVerdict === 'BLOCK' ? (
-                  <ShieldAlert className="w-5 h-5 text-rose-400" />
-                ) : (
-                  <ShieldCheck className="w-5 h-5 text-emerald-400" />
-                )}
-                <h3 className="text-sm font-bold text-white font-mono">{selectedLog.requestId}</h3>
-              </div>
-              <button
-                onClick={() => setSelectedLog(null)}
-                className="text-gray-400 hover:text-white text-xs px-2 py-1 rounded bg-gray-800"
-              >
-                Close
-              </button>
-            </div>
-
-            <div className="space-y-2 text-xs">
-              <div className="flex justify-between py-1 border-b border-gray-800/60">
-                <span className="text-gray-400">Timestamp</span>
-                <span className="text-gray-200 font-mono">{new Date(selectedLog.timestamp).toISOString()}</span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-gray-800/60">
-                <span className="text-gray-400">HTTP Ingress</span>
-                <span className="text-cyan-300 font-mono">POST {selectedLog.path}</span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-gray-800/60">
-                <span className="text-gray-400">Model Alias</span>
-                <span className="text-gray-200 font-mono">{selectedLog.modelAlias}</span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-gray-800/60">
-                <span className="text-gray-400">Security Decision</span>
-                <span
-                  className={`font-bold font-mono ${
-                    selectedLog.securityVerdict === 'BLOCK' ? 'text-rose-400' : 'text-emerald-400'
-                  }`}
-                >
-                  {selectedLog.securityVerdict} ({selectedLog.statusCode})
-                </span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-gray-800/60">
-                <span className="text-gray-400">Gateway Screen Time</span>
-                <span className="text-[#76B900] font-mono">{selectedLog.gatewayLatencyMs} ms</span>
-              </div>
-              {selectedLog.upstreamLatencyMs !== undefined && (
-                <div className="flex justify-between py-1 border-b border-gray-800/60">
-                  <span className="text-gray-400">Upstream LLM Time</span>
-                  <span className="text-gray-200 font-mono">{selectedLog.upstreamLatencyMs} ms</span>
-                </div>
-              )}
-              {selectedLog.inputTokens !== undefined && (
-                <div className="flex justify-between py-1 border-b border-gray-800/60">
-                  <span className="text-gray-400">Token Consumption</span>
-                  <span className="text-gray-200 font-mono">
-                    {selectedLog.inputTokens} prompt / {selectedLog.outputTokens || 0} completion
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div className="pt-2">
-              <p className="text-[11px] text-gray-500">
-                Signed cryptographically by SentinelLM Gateway Telemetry Store.
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Deep Forensic Investigation Drawer / Modal */}
+      <InvestigationWorkspaceDrawer
+        event={inspectedEvent}
+        onClose={() => setInspectedEvent(null)}
+        associatedGatewayRequest={associatedGwReq}
+        associatedAuditLog={associatedAudit}
+      />
     </div>
   );
 };
